@@ -1,0 +1,4 @@
+#!/bin/sh
+# Lancia osintr da questa cartella, senza installare nulla:  sh bin/osintr esempio.com --pdf
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m osintr "$@"

@@ -1,0 +1,19 @@
+OSINTR 0.18.1 attribution notes
+
+- Concepts of claim citations, source provenance/independence, version comparison,
+  hypotheses/contradictions, media/document forensics and verified case export were
+  inspired by OSINT-Forge-Community/osint-forge-skills, whose software/skills/text are
+  Apache License 2.0. OSINTR implementation is original; no runtime/code/assets copied.
+  OSINT Forge visuals are not used. No affiliation or endorsement.
+- Feed ideas attributed by name only: Sherlock (MIT upstream), SubX (identity/license
+  not uniquely verified from name alone), thousand-eyes-osint (MIT upstream), OSINT
+  Terminal (identity/license ambiguous from name alone). OSINTR implements generic
+  methods originally; no upstream code, site lists, assets or text copied.
+
+- Feed ideas 0.18.6: provisional cited review of organization/identifier
+  matches inspired by osint-correlation-framework 0.14.1 (MIT, PyPI/GitHub
+  nimeshupadhyay12/osint-framework); error/blocked separated from verdict
+  inspired by doxxx 1.6.0.0 (MIT badge/fork note, legitbizXYZ/doxxx).
+  Generic concepts only, original OSINTR implementation, no code/text/assets
+  copied, no affiliation. gh secure is GitHubSecurityLab/gh-secure (MIT);
+  checklist only, not bundled or executed.

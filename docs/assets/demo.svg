@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="639" viewBox="0 0 980 639">
+<rect width="980" height="639" rx="10" fill="#0d1117"/>
+<circle cx="22" cy="22" r="6" fill="#f85149"/><circle cx="44" cy="22" r="6" fill="#d29922"/><circle cx="66" cy="22" r="6" fill="#3fb950"/>
+<text x="90" y="27" font-family="monospace" font-size="13" fill="#8b949e">osintr --demo</text>
+<text x="18" y="52" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">================================================================</text>
+<text x="18" y="71" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">OSINTR - DEMO OFFLINE (nessuna chiave, nessuna rete)</text>
+<text x="18" y="90" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">Caso campione con dati fittizi incorporati nel programma.</text>
+<text x="18" y="109" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">================================================================</text>
+<text x="18" y="128" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve"></text>
+<text x="18" y="147" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">Target: cripto-esempio.com (dominio fittizio di esempio)</text>
+<text x="18" y="166" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">Societa&#x27; dichiarata: CRIPTO ESEMPIO, UNIPESSOAL LDA (dati fittizi)</text>
+<text x="18" y="185" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve"></text>
+<text x="18" y="204" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">Segnali raccolti (peso = contributo al punteggio):</text>
+<text x="18" y="223" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  [WEB_NOINDEX] +8  sito nascosto ai motori di ricerca (noindex/nofollow)</text>
+<text x="18" y="242" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  [WEB_CLIENT_AREA] +5  area clienti con piattaforma di accesso</text>
+<text x="18" y="261" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  [WEB_CRYPTO_ARBITRAGE] +15  promozione di arbitraggio crypto verso clienti</text>
+<text x="18" y="280" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  [REG_CASP_ASSENTE] +20  societa&#x27; assente dal registro ESMA dei CASP autorizzati MiCA, pur offrendo servizi crypto ai clienti</text>
+<text x="18" y="299" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  [ENT_VAT_INVALID] +10  partita IVA dichiarata sul sito non valida nel controllo VIES</text>
+<text x="18" y="318" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  [DOMINIO_GIOVANE] +5  dominio registrato da pochi mesi, intestatario nascosto da privacy WHOIS</text>
+<text x="18" y="337" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve"></text>
+<text x="18" y="356" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">Correlazioni:</text>
+<text x="18" y="375" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  - dominio -&gt; societa&#x27; dichiarata nel footer (stesso nome, registro PT)</text>
+<text x="18" y="394" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  - societa&#x27; -&gt; oggetto sociale limitato al patrimonio proprio, in contraddizione con l&#x27;area clienti del sito</text>
+<text x="18" y="413" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  - dominio -&gt; varianti typosquat registrate (.net, .online)</text>
+<text x="18" y="432" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve"></text>
+<text x="18" y="451" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">Elementi attenuanti (riducono, non azzerano):</text>
+<text x="18" y="470" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  - nessun avviso CONSOB trovato al momento del controllo</text>
+<text x="18" y="489" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">  - nessuna segnalazione malware/phishing dai motori consultati</text>
+<text x="18" y="508" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve"></text>
+<text x="18" y="527" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">----------------------------------------------------------------</text>
+<text x="18" y="546" font-family="monospace" font-size="13" fill="#f85149" font-weight="bold" xml:space="preserve">VERDETTO: SOSPETTO (punteggio 33)</text>
+<text x="18" y="565" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">Motivo: servizi crypto ai clienti senza autorizzazione CASP, sito nascosto ai motori di ricerca e oggetto sociale in contraddizione con l&#x27;area clienti. Non e&#x27; una prova di truffa: e&#x27; un giudizio motivato sui segnali, da verificare con le fonti.</text>
+<text x="18" y="584" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">----------------------------------------------------------------</text>
+<text x="18" y="603" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve"></text>
+<text x="18" y="622" font-family="monospace" font-size="13" fill="#e6edf3" xml:space="preserve">Prossimi passi reali: osintr --setup (chiavi gratuite opzionali), poi osintr esempio.com --pdf</text>
+</svg>
