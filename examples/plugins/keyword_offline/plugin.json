@@ -1,0 +1,14 @@
+{
+  "description": "Esempio offline: segnala domini punycode e parole chiave sensibili gia' presenti nel report. Nessuna rete, nessun filesystem.",
+  "entrypoint": "plugin.py",
+  "name": "keyword-offline",
+  "permissions": [
+    "read_report"
+  ],
+  "target_types": [
+    "domain",
+    "url"
+  ],
+  "timeout_seconds": 5,
+  "version": "1.0.0"
+}

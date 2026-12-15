@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo osintr — caso campione fittizio</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#17202a;--muted:#5d6d7e;--line:#d5dbdb;--accent:#2456a6}
+@media(prefers-color-scheme:dark){:root{--bg:#14181d;--card:#1e242c;--text:#e8edf2;--muted:#a7b3c0;--line:#39434f;--accent:#7fb0e8}}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.45}
+main{max-width:1180px;margin:0 auto;padding:16px}h1{font-size:1.5rem;margin:.2rem 0}h2{font-size:1.15rem;margin:1.4rem 0 .5rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0;overflow-x:auto}
+.muted{color:var(--muted)}.verdict{border-left:8px solid var(--muted);padding:10px 14px;background:var(--card);border-radius:8px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}select,input{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
+svg{width:100%;height:auto;min-width:640px}.edge{stroke:var(--muted);stroke-width:1.4;opacity:.65}.edge.strong{stroke:#7d3c98;stroke-width:2.6;opacity:.9}
+.edge.weak{stroke-dasharray:5 4}.node{cursor:pointer}.node text{fill:var(--text);font-size:13px}.node text.sub{fill:var(--muted);font-size:11px}
+.node.dim,.edge.dim{opacity:.12}.node.selected circle{stroke:var(--accent);stroke-width:4}
+table{border-collapse:collapse;width:100%;font-size:.92rem}th,td{border-bottom:1px solid var(--line);text-align:left;padding:6px 8px;vertical-align:top}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.9rem}.dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:5px}
+#detail{white-space:pre-wrap;word-break:break-word}code{word-break:break-all}
+</style>
+</head>
+<body>
+<main>
+<h1>Demo osintr — caso campione fittizio</h1>
+<p class="muted">Tipo: demo · Generato: 2026-12-12T22:09:51.828820+00:00 · file unico offline, nessuna risorsa esterna</p>
+<section class="verdict" style="border-left-color:#d35400">
+<strong>Verdetto: SOSPETTO</strong>
+(punteggio 33)
+<ul><li>servizi crypto ai clienti senza autorizzazione CASP, sito nascosto ai motori di ricerca e oggetto sociale in contraddizione con l&#x27;area clienti (dati fittizi di esempio)</li></ul>
+</section>
+<h2>Grafo target, entità e correlazioni</h2>
+<div class="controls">
+<label>Tipo <select id="filter-type"><option value="">tutti</option><option value="company">company</option><option value="domain">domain</option></select></label>
+<label>Forza arco <select id="filter-strength"><option value="">tutte</option>
+<option value="strong">forte (strong)</option><option value="forte">forte</option>
+<option value="weak">debole (weak)</option><option value="debole">debole</option></select></label>
+<label>Cerca nodo <input id="search" type="search" placeholder="nome, dominio, wallet…"></label>
+</div>
+<section class="card"><svg id="graph" viewBox="0 0 740 405" role="img" aria-label="Grafo target, entita e correlazioni">
+<line class="edge strong" data-kind="pivot" data-strength="forte" data-source="target-domain-cripto-esempio-com" data-target="entity-company-cripto-esempio-unipessoal-lda" x1="130.0" y1="210.0" x2="590.0" y2="105.0"><title>societa dichiarata — societa&#x27; dichiarata nel footer, stesso nome nel registro PT</title></line>
+<line class="edge weak" data-kind="correlation" data-strength="debole" data-source="target-domain-cripto-esempio-com" data-target="entity-domain-cripto-esempio-net" x1="130.0" y1="210.0" x2="590.0" y2="210.0"><title>typosquat — variante typosquat registrata: collegamento da verificare</title></line>
+<line class="edge weak" data-kind="correlation" data-strength="debole" data-source="target-domain-cripto-esempio-com" data-target="entity-domain-cripto-esempio-online" x1="130.0" y1="210.0" x2="590.0" y2="315.0"><title>typosquat — variante typosquat registrata: collegamento da verificare</title></line>
+<g class="node" data-id="target-domain-cripto-esempio-com" data-type="domain" data-kind="target" tabindex="0" role="button" aria-label="cripto-esempio.com"><circle cx="130.0" cy="210.0" r="17" fill="#d35400"></circle><text x="130.0" y="243.0" text-anchor="middle">cripto-esempio.com</text><text class="sub" x="130.0" y="258.0" text-anchor="middle">domain 33</text></g>
+<g class="node" data-id="entity-company-cripto-esempio-unipessoal-lda" data-type="company" data-kind="entity" tabindex="0" role="button" aria-label="CRIPTO ESEMPIO, UNIPESSOAL LDA"><circle cx="590.0" cy="105.0" r="12" fill="#5d6d7e"></circle><text x="590.0" y="133.0" text-anchor="middle">CRIPTO ESEMPIO, UNIPESSOAL LDA</text><text class="sub" x="590.0" y="148.0" text-anchor="middle">company</text></g>
+<g class="node" data-id="entity-domain-cripto-esempio-net" data-type="domain" data-kind="entity" tabindex="0" role="button" aria-label="cripto-esempio.net"><circle cx="590.0" cy="210.0" r="12" fill="#5d6d7e"></circle><text x="590.0" y="238.0" text-anchor="middle">cripto-esempio.net</text><text class="sub" x="590.0" y="253.0" text-anchor="middle">domain</text></g>
+<g class="node" data-id="entity-domain-cripto-esempio-online" data-type="domain" data-kind="entity" tabindex="0" role="button" aria-label="cripto-esempio.online"><circle cx="590.0" cy="315.0" r="12" fill="#5d6d7e"></circle><text x="590.0" y="343.0" text-anchor="middle">cripto-esempio.online</text><text class="sub" x="590.0" y="358.0" text-anchor="middle">domain</text></g>
+</svg>
+<div class="legend">
+<span><span class="dot" style="background:#2456a6"></span>target</span>
+<span><span class="dot" style="background:#5d6d7e"></span>entità</span>
+<span><span class="dot" style="background:#7d3c98"></span>identificatore condiviso</span>
+<span><span class="dot" style="background:#1e8e4f"></span>PULITO</span>
+<span><span class="dot" style="background:#c98a00"></span>DA VERIFICARE</span>
+<span><span class="dot" style="background:#d35400"></span>SOSPETTO</span>
+<span><span class="dot" style="background:#c0392b"></span>ALTO RISCHIO</span>
+<span>linea continua viola = correlazione forte · tratteggiata = debole/provenienza</span>
+</div></section>
+<h2>Dettaglio nodo</h2>
+<section class="card"><div id="detail">Tocca un nodo del grafo per vedere tipo, verdetto, ragioni, provenienza e collegamenti.</div></section>
+<h2>Finding</h2>
+<section class="card"><table><thead><tr><th>Target</th><th>Codice</th><th>Severità</th><th>Punti</th><th>Dettaglio</th><th>Fonte</th></tr></thead>
+<tbody><tr><td>cripto-esempio.com</td><td><code>WEB_NOINDEX</code></td><td>segnale</td><td>8</td><td>sito nascosto ai motori di ricerca (noindex/nofollow)</td><td>demo</td></tr><tr><td>cripto-esempio.com</td><td><code>WEB_CLIENT_AREA</code></td><td>segnale</td><td>5</td><td>area clienti con piattaforma di accesso</td><td>demo</td></tr><tr><td>cripto-esempio.com</td><td><code>WEB_CRYPTO_ARBITRAGE</code></td><td>segnale</td><td>15</td><td>promozione di arbitraggio crypto verso clienti</td><td>demo</td></tr><tr><td>cripto-esempio.com</td><td><code>REG_CASP_ASSENTE</code></td><td>segnale</td><td>20</td><td>societa&#x27; assente dal registro ESMA dei CASP autorizzati MiCA, pur offrendo servizi crypto ai clienti</td><td>demo</td></tr><tr><td>cripto-esempio.com</td><td><code>ENT_VAT_INVALID</code></td><td>segnale</td><td>10</td><td>partita IVA dichiarata sul sito non valida nel controllo VIES</td><td>demo</td></tr><tr><td>cripto-esempio.com</td><td><code>DOMINIO_GIOVANE</code></td><td>segnale</td><td>5</td><td>dominio registrato da pochi mesi, intestatario nascosto da privacy WHOIS</td><td>demo</td></tr></tbody></table></section>
+<h2>Timeline (solo date da evidenze)</h2>
+<section class="card"><table><thead><tr><th>Data</th><th>Evento</th><th>Target</th><th>Fonte</th><th>Confidenza</th></tr></thead>
+<tbody><tr><td colspan="5" class="muted">Nessun evento datato da evidenze.</td></tr></tbody></table></section>
+
+
+<h2>Note e limiti</h2>
+<section class="card"><ul><li>Un collegamento nel grafo indica provenienza dei dati o identificatore condiviso: non e&#x27; prova di stesso proprietario ne&#x27; di illecito. Le persone restano soggette a omonimia.</li><li>Attenuanti demo: nessun avviso CONSOB trovato al momento del controllo; nessuna segnalazione malware/phishing dai motori consultati.</li></ul></section>
+</main>
+<script type="application/json" id="model-data">{"title": "Demo osintr — caso campione fittizio", "kind": "demo", "generated_at": "2026-12-12T22:09:51.828820+00:00", "case_ref": "", "analyst": "", "verdict": {"verdict": "SOSPETTO", "score": 33, "reasons": ["servizi crypto ai clienti senza autorizzazione CASP, sito nascosto ai motori di ricerca e oggetto sociale in contraddizione con l'area clienti (dati fittizi di esempio)"]}, "nodes": [{"id": "target-domain-cripto-esempio-com", "label": "cripto-esempio.com", "type": "domain", "kind": "target", "scanned": true, "verdict": "SOSPETTO", "score": 33, "reasons": ["servizi crypto ai clienti senza autorizzazione CASP, sito nascosto ai motori di ricerca e oggetto sociale in contraddizione con l'area clienti (dati fittizi di esempio)"], "provenance": "", "confidence": "", "detail": {"nota": "dominio fittizio di esempio"}, "findings_count": 6}, {"id": "entity-company-cripto-esempio-unipessoal-lda", "label": "CRIPTO ESEMPIO, UNIPESSOAL LDA", "type": "company", "kind": "entity", "scanned": false, "verdict": null, "score": null, "reasons": [], "provenance": "footer del sito (dati fittizi)", "confidence": "media", "detail": {}, "findings_count": 0}, {"id": "entity-domain-cripto-esempio-net", "label": "cripto-esempio.net", "type": "domain", "kind": "entity", "scanned": false, "verdict": null, "score": null, "reasons": [], "provenance": "varianti typosquat registrate (dati fittizi)", "confidence": "media", "detail": {}, "findings_count": 0}, {"id": "entity-domain-cripto-esempio-online", "label": "cripto-esempio.online", "type": "domain", "kind": "entity", "scanned": false, "verdict": null, "score": null, "reasons": [], "provenance": "varianti typosquat registrate (dati fittizi)", "confidence": "media", "detail": {}, "findings_count": 0}], "edges": [{"source": "target-domain-cripto-esempio-com", "target": "entity-company-cripto-esempio-unipessoal-lda", "kind": "pivot", "strength": "forte", "confidence": "media", "label": "societa dichiarata", "reason": "societa' dichiarata nel footer, stesso nome nel registro PT", "provenance": "caso campione demo"}, {"source": "target-domain-cripto-esempio-com", "target": "entity-domain-cripto-esempio-net", "kind": "correlation", "strength": "debole", "confidence": "", "label": "typosquat", "reason": "variante typosquat registrata: collegamento da verificare", "provenance": "caso campione demo"}, {"source": "target-domain-cripto-esempio-com", "target": "entity-domain-cripto-esempio-online", "kind": "correlation", "strength": "debole", "confidence": "", "label": "typosquat", "reason": "variante typosquat registrata: collegamento da verificare", "provenance": "caso campione demo"}], "findings": [{"target": "cripto-esempio.com", "code": "WEB_NOINDEX", "severity": "segnale", "points": 8, "detail": "sito nascosto ai motori di ricerca (noindex/nofollow)", "source": "demo"}, {"target": "cripto-esempio.com", "code": "WEB_CLIENT_AREA", "severity": "segnale", "points": 5, "detail": "area clienti con piattaforma di accesso", "source": "demo"}, {"target": "cripto-esempio.com", "code": "WEB_CRYPTO_ARBITRAGE", "severity": "segnale", "points": 15, "detail": "promozione di arbitraggio crypto verso clienti", "source": "demo"}, {"target": "cripto-esempio.com", "code": "REG_CASP_ASSENTE", "severity": "segnale", "points": 20, "detail": "societa' assente dal registro ESMA dei CASP autorizzati MiCA, pur offrendo servizi crypto ai clienti", "source": "demo"}, {"target": "cripto-esempio.com", "code": "ENT_VAT_INVALID", "severity": "segnale", "points": 10, "detail": "partita IVA dichiarata sul sito non valida nel controllo VIES", "source": "demo"}, {"target": "cripto-esempio.com", "code": "DOMINIO_GIOVANE", "severity": "segnale", "points": 5, "detail": "dominio registrato da pochi mesi, intestatario nascosto da privacy WHOIS", "source": "demo"}], "timeline": [], "ai": null, "evidence": [], "notes": ["Un collegamento nel grafo indica provenienza dei dati o identificatore condiviso: non e' prova di stesso proprietario ne' di illecito. Le persone restano soggette a omonimia.", "Attenuanti demo: nessun avviso CONSOB trovato al momento del controllo; nessuna segnalazione malware/phishing dai motori consultati."]}</script>
+<script>
+const DATA=JSON.parse(document.getElementById('model-data').textContent);
+const byId={};DATA.nodes.forEach(n=>byId[n.id]=n);
+function showDetail(id){const n=byId[id];if(!n)return;
+ document.querySelectorAll('.node').forEach(el=>el.classList.toggle('selected',el.dataset.id===id));
+ let lines=[n.label+' ['+n.type+' / '+n.kind+']'];
+ if(n.verdict)lines.push('Verdetto: '+n.verdict+(n.score!==null&&n.score!==undefined?' (punteggio '+n.score+')':''));
+ (n.reasons||[]).forEach(r=>lines.push('- '+r));
+ if(n.provenance)lines.push('Provenienza: '+n.provenance);
+ if(n.confidence)lines.push('Confidenza: '+n.confidence);
+ lines.push('Finding collegati: '+(n.findings_count||0));
+ Object.entries(n.detail||{}).forEach(([k,v])=>lines.push(k+': '+(typeof v==='object'?JSON.stringify(v):v)));
+ const rel=DATA.edges.filter(e=>e.source===id||e.target===id);
+ if(rel.length){lines.push('Collegamenti:');rel.forEach(e=>{const other=byId[e.source===id?e.target:e.source];
+  lines.push('- '+(other?other.label:'?')+' ['+e.kind+(e.strength?' '+e.strength:'')+'] '+(e.reason||e.label||''));});}
+ document.getElementById('detail').textContent=lines.join('\n');}
+document.querySelectorAll('.node').forEach(el=>{el.addEventListener('click',()=>showDetail(el.dataset.id));
+ el.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();showDetail(el.dataset.id);}});});
+function applyFilters(){const type=document.getElementById('filter-type').value;
+ const strength=document.getElementById('filter-strength').value;
+ const query=document.getElementById('search').value.toLowerCase();
+ const visible=new Set();
+ document.querySelectorAll('.node').forEach(el=>{const n=byId[el.dataset.id];
+  const ok=(!type||n.type===type)&&(!query||n.label.toLowerCase().includes(query));
+  el.classList.toggle('dim',!ok);if(ok)visible.add(el.dataset.id);});
+ document.querySelectorAll('.edge').forEach(el=>{const ok=visible.has(el.dataset.source)&&visible.has(el.dataset.target)
+  &&(!strength||el.dataset.strength===strength);el.classList.toggle('dim',!ok);});}
+['filter-type','filter-strength','search'].forEach(id=>document.getElementById(id).addEventListener('input',applyFilters));
+</script>
+</body>
+</html>

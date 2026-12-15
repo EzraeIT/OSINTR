@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.osintr/
+osint_reports/
+*.db
+*.sqlite*
+config.json
+.env
+*.key
+*.pem

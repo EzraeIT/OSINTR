@@ -1,0 +1,6 @@
+include LICENSE README.md GUIDA.md COMANDI.md LIMITS.md VERDICT_RULES.md PROVIDER_KEYS.md CHANGELOG.md Dockerfile
+recursive-include docs *.svg *.html
+global-exclude *.pyc
+global-exclude __pycache__
+prune dist
+prune build

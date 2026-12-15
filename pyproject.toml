@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "osintr"
+version = "0.18.11"
+description = "Strumento OSINT in Python con verdetto motivato: domini, email, telefoni, username, societa', wallet crypto, registri societari e regolatori"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "l'utente Carollo (EzraeIT)" }]
+requires-python = ">=3.10"
+keywords = ["osint", "due-diligence", "verdict", "company-registry", "mica", "consob"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Natural Language :: Italian",
+]
+# Il core usa solo la libreria standard: nessuna dipendenza obbligatoria.
+dependencies = []
+
+[project.optional-dependencies]
+pdf = ["reportlab"]
+phone = ["phonenumbers"]
+# Librerie opzionali di precisione: senza, fallback stdlib sempre attivo.
+# rapidfuzz ha parti compilate (su iSH/Alpine puo' non installarsi).
+libs = ["dnspython", "tldextract", "phonenumbers", "beautifulsoup4", "soupsieve>=2.6,<3", "python-dateutil>=2.8.1,<4", "rapidfuzz", "networkx"]
+email-tools = ["holehe", "socialscan", "python-dateutil>=2.8.1,<4"]
+all = ["reportlab", "dnspython", "tldextract", "phonenumbers", "beautifulsoup4", "soupsieve>=2.6,<3", "python-dateutil>=2.8.1,<4", "rapidfuzz", "networkx", "holehe", "socialscan", "python-dateutil>=2.8.1,<4"]
+
+[project.scripts]
+osintr = "osintr.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/EzraeIT/OSINTR"
+Repository = "https://github.com/EzraeIT/OSINTR"
+
+[tool.setuptools.packages.find]
+include = ["osintr*"]
