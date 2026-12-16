@@ -41,16 +41,21 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}\b"),
      "[token redatto]"),
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}"), "Bearer [redatto]"),
+    (re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}"), "Basic [redatto]"),
+    (re.compile(r"(?i)([?&](?:api[_-]?key|apikey|key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|secret|password|passwd|auth|session(?:id)?|signature|sig|code|x-amz-signature|x-amz-credential|x-goog-signature)=)[^&#\s\"']+"), r"\1[redatto]"),
+    (re.compile(r"(?i)\b(cookie|set-cookie|x-api-key|api-key|apikey|x-goog-api-key|x-key|x-auth-token|proxy-authorization)(\s*[:=]\s*)[^\s;,]+"), r"\1\2[redatto]"),
     (re.compile(
-        r"(?i)\b(api[_-]?key|apikey|secret|password|passwd|access[_-]?token|"
-        r"auth[_-]?token|private[_-]?key|sessionid)\b(\s*[:=]\s*)(\S+)"
+        r"(?i)[\"']?\b([A-Z0-9_.-]*?(?:api[_-]?key|apikey|secret|password|passwd|access[_-]?token|"
+        r"refresh[_-]?token|id[_-]?token|auth[_-]?token|private[_-]?key|sessionid|client[_-]?secret|"
+        r"token|credential))\b[\"']?(\s*[:=]\s*)[\"']?([^\s\"',}]+)"
     ), r"\1\2[redatto]"),
 )
 
 _SECRET_KEYS = (
     "api_key", "apikey", "secret", "password", "passwd", "access_token",
     "auth_token", "private_key", "sessionid", "authorization", "cookie",
-    "credential",
+    "credential", "x-api-key", "api-key", "x-goog-api-key", "x-key",
+    "refresh_token", "id_token", "client_secret", "proxy-authorization",
 )
 _KEEP_KEYS = ("sha256", "hash", "manifest", "fingerprint")
 
@@ -67,20 +72,35 @@ def redact_text(value: Any, limit: int = _TEXT_LIMIT) -> str:
     return text
 
 
-def redact_obj(value: Any, _key: str = "") -> Any:
-    """Redazione ricorsiva: valori sotto chiavi sensibili mascherati."""
+def redact_obj(
+    value: Any, _key: str = "", *, limit: int = 2000, _depth: int = 0
+) -> Any:
+    """Redazione ricorsiva: valori sotto chiavi sensibili mascherati.
 
+    Oltre 32 livelli annidati il sottoalbero e' sostituito da un
+    marcatore: input ostile/malformato non deve far esplodere la
+    ricorsione ne' gli export a valle.
+    """
+
+    if _depth > 32:
+        return "[troppo annidato]"
     key = _key.lower()
     if any(part in key for part in _SECRET_KEYS) and not any(
         part in key for part in _KEEP_KEYS
     ):
         return "[redatto]" if value not in (None, "", [], {}) else value
     if isinstance(value, Mapping):
-        return {str(k): redact_obj(v, str(k)) for k, v in value.items()}
+        return {
+            str(k): redact_obj(v, str(k), limit=limit, _depth=_depth + 1)
+            for k, v in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [redact_obj(item, _key) for item in value]
+        return [
+            redact_obj(item, _key, limit=limit, _depth=_depth + 1)
+            for item in value
+        ]
     if isinstance(value, str):
-        return redact_text(value, limit=2000)
+        return redact_text(value, limit=limit)
     return value
 
 
@@ -243,14 +263,21 @@ class _Builder:
                 if len(self.model["findings"]) >= MAX_FINDINGS:
                     return
                 points = item.get("points")
+                if isinstance(points, bool) or not isinstance(points, (int, float)) or points != points or points in (float("inf"), float("-inf")):
+                    points = None
                 self.model["findings"].append(
                     {
                         "target": redact_text(target_label, 200),
                         "code": code,
                         "severity": redact_text(item.get("severity") or "info", 30),
-                        "points": points if isinstance(points, (int, float)) else None,
+                        "confidence": redact_text(item.get("confidence") or "", 40),
+                        "points": points,
                         "detail": detail,
-                        "source": source,
+                        # Fonte reale del finding; la sezione contenitore
+                        # resta in provenance, non la sostituisce.
+                        "source": redact_text(item.get("source") or source, 160),
+                        "provenance": source,
+                        "age_days": item.get("age_days") if isinstance(item.get("age_days"), (int, float)) and not isinstance(item.get("age_days"), bool) else None,
                     }
                 )
         # Segnali del verdetto non gia' presenti come finding.
@@ -264,14 +291,18 @@ class _Builder:
                 continue
             seen.add((code, detail))
             points = signal.get("points")
+            if isinstance(points, bool) or not isinstance(points, (int, float)) or points != points or points in (float("inf"), float("-inf")):
+                points = None
             self.model["findings"].append(
                 {
                     "target": redact_text(target_label, 200),
                     "code": code,
                     "severity": "segnale",
-                    "points": points if isinstance(points, (int, float)) else None,
+                    "confidence": redact_text(signal.get("confidence") or "", 40),
+                    "points": points,
                     "detail": detail,
                     "source": "verdict",
+                    "provenance": "verdict.signals",
                 }
             )
 
@@ -302,8 +333,18 @@ class _Builder:
                     "target": redact_text(
                         event.get("target") or target_label, 200
                     ),
-                    "source": redact_text(event.get("source") or "", 120),
-                    "confidence": redact_text(event.get("confidence") or "", 60),
+                    "source": redact_text(event.get("source") or "", 240),
+                    "sources": [redact_text(v, 160) for v in _values(event.get("sources"))],
+                    "display_date": redact_text(event.get("display_date") or "", 60),
+                    "precision": redact_text(event.get("precision") or "", 30),
+                    "future": bool(event.get("future")),
+                    # extract_timeline usa date_confidence: non perderla.
+                    "date_confidence": redact_text(
+                        event.get("date_confidence") or event.get("confidence") or "", 60
+                    ),
+                    "confidence": redact_text(
+                        event.get("date_confidence") or event.get("confidence") or "", 60
+                    ),
                 }
             )
 
@@ -724,8 +765,18 @@ def model_from_case(
                     "date": redact_text(event.get("date") or "", 60),
                     "label": redact_text(event.get("label") or "Evento", 300),
                     "target": redact_text(event.get("target") or ref, 200),
-                    "source": redact_text(event.get("source") or "", 120),
-                    "confidence": redact_text(event.get("confidence") or "", 60),
+                    "source": redact_text(event.get("source") or "", 240),
+                    "sources": [redact_text(v, 160) for v in _values(event.get("sources"))],
+                    "display_date": redact_text(event.get("display_date") or "", 60),
+                    "precision": redact_text(event.get("precision") or "", 30),
+                    "future": bool(event.get("future")),
+                    # extract_timeline usa date_confidence: non perderla.
+                    "date_confidence": redact_text(
+                        event.get("date_confidence") or event.get("confidence") or "", 60
+                    ),
+                    "confidence": redact_text(
+                        event.get("date_confidence") or event.get("confidence") or "", 60
+                    ),
                 }
             )
     if len(reports) >= 2:

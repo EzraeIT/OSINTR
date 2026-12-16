@@ -61,6 +61,7 @@ l'output di un plugin non e' un fatto verificato da osintr.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import signal
@@ -83,6 +84,11 @@ MAX_TIMEOUT_SECONDS = 120.0
 MAX_OUTPUT_BYTES = 256 * 1024
 MAX_INPUT_BYTES = 1024 * 1024
 MAX_FINDINGS = 100
+MAX_STDERR_BYTES = 256 * 1024
+MAX_WORK_BYTES = 16 * 1024 * 1024
+MAX_MANIFEST_BYTES = 64 * 1024
+MAX_PLUGINS = 100
+DEFAULT_TOTAL_TIMEOUT_SECONDS = 600.0
 _MANIFEST_NAME = "plugin.json"
 _ENABLE_FILE = "plugins_enabled.json"
 
@@ -230,6 +236,8 @@ def read_enable_list(
     """
     target = Path(path).expanduser() if path is not None else default_enable_list_path()
     try:
+        if target.stat().st_size > MAX_MANIFEST_BYTES:
+            raise PluginError(f"enable list plugin troppo grande ({target})")
         raw = target.read_text(encoding="utf-8")
     except FileNotFoundError:
         return ()
@@ -392,6 +400,8 @@ def _load_plugin_dir(
 ) -> PluginInfo:
     manifest_path = directory / _MANIFEST_NAME
     try:
+        if manifest_path.stat().st_size > MAX_MANIFEST_BYTES:
+            raise PluginError(f"manifest troppo grande ({manifest_path})")
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise PluginError(f"manifest non leggibile ({manifest_path}): {exc}") from exc
@@ -470,7 +480,37 @@ def discover_plugins(
                 continue
             seen[plugin.name] = candidate
             plugins.append(plugin)
-    return DiscoveryResult(plugins=tuple(plugins), errors=tuple(errors))
+            if len(plugins) >= MAX_PLUGINS:
+                errors.append(
+                    f"troppi plugin: discovery fermata a {MAX_PLUGINS}"
+                )
+                return DiscoveryResult(
+                    plugins=tuple(plugins), errors=tuple(errors[:50])
+                )
+    return DiscoveryResult(plugins=tuple(plugins), errors=tuple(errors[:50]))
+
+
+_SECRET_VALUE_PATTERNS = (
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}"), "Bearer [redatto]"),
+    (re.compile(
+        r"(?i)\b(api[_-]?key|apikey|secret|password|passwd|token|"
+        r"access[_-]?token|authorization|cookie)\b(\s*[:=]\s*)(\S+)"
+    ), r"\1\2[redatto]"),
+    (re.compile(r"(https?://)[^/@\s:]+:[^/@\s]+@"), r"\1[redatto]@"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[redatto]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[redatto]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[redatto]"),
+    (re.compile(r"\bsk-(?:live|test|proj|ant)?-?[A-Za-z0-9_\-]{16,}\b"), "[redatto]"),
+    (re.compile(
+        r"-----BEGIN[^-]*PRIVATE KEY-----.*?-----END[^-]*PRIVATE KEY-----", re.S
+    ), "[chiave privata redatta]"),
+)
+
+
+def _redact_secret_values(text: str) -> str:
+    for pattern, replacement in _SECRET_VALUE_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
 
 
 def _strip_secrets(value: Any) -> Any:
@@ -485,7 +525,11 @@ def _strip_secrets(value: Any) -> Any:
         return cleaned
     if isinstance(value, (list, tuple)):
         return [_strip_secrets(item) for item in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
+    if isinstance(value, str):
+        # Anche sotto chiavi innocue: "detail: Bearer ..." o URL con
+        # credenziali non devono raggiungere il plugin/report.
+        return _redact_secret_values(value)
+    if isinstance(value, (int, float, bool)) or value is None:
         return value
     return str(value)
 
@@ -554,10 +598,11 @@ def _validate_finding(
         confidence=_CONFIDENCES[confidence_raw.strip().lower()],
         kind=kind,
         area=f"plugin:{plugin.name}",
-        basis=basis.strip() or f"plugin {plugin.name} v{plugin.manifest.version}",
+        basis=_redact_secret_values(basis.strip())
+        or f"plugin {plugin.name} v{plugin.manifest.version}",
         params=params,
-        title=title.strip(),
-        detail=detail.strip(),
+        title=_redact_secret_values(title.strip()),
+        detail=_redact_secret_values(detail.strip()),
     )
     return finding, warnings
 
@@ -583,7 +628,8 @@ def _validate_output(raw_bytes: bytes, plugin: PluginInfo) -> PluginResult:
         raw_warnings = payload.get("warnings", [])
         if isinstance(raw_warnings, list):
             warnings.extend(
-                str(item)[:300] for item in raw_warnings if isinstance(item, str)
+                _redact_secret_values(str(item)[:300])
+                for item in raw_warnings if isinstance(item, str)
             )
     else:
         raise PluginError(
@@ -613,6 +659,7 @@ def _validate_output(raw_bytes: bytes, plugin: PluginInfo) -> PluginResult:
 # radici di lettura consentite (JSON), directory temporanea di lavoro.
 _BOOTSTRAP = r"""
 import json
+import math
 import os
 import runpy
 import sys
@@ -656,10 +703,30 @@ def _hook(event, args):
         "os.spawn",
         "os.fork",
         "os.forkpty",
+        "os.kill",
+        "os.killpg",
+        "os.pthread_kill",
+        "signal.pthread_kill",
         "ctypes.dlopen",
         "ctypes.dlsym",
     ):
         _deny("operazione non consentita ai plugin (" + event + ")")
+    if event in ("os.listdir", "os.scandir"):
+        if "filesystem" in granted:
+            return
+        path = args[0] if args else None
+        if path is None:
+            return  # cwd = directory temporanea
+        if isinstance(path, int):
+            _deny("elenco directory non verificabile")
+        resolved = os.path.realpath(
+            os.fsdecode(path)
+            if os.path.isabs(os.fsdecode(path))
+            else os.path.join(os.getcwd(), os.fsdecode(path))
+        )
+        if not _under(resolved, read_roots):
+            _deny("elenco directory fuori dalle radici consentite: " + resolved)
+        return
     if event == "open":
         path = args[0] if args else None
         if path is None or isinstance(path, int):
@@ -686,7 +753,11 @@ def _hook(event, args):
         elif not _under(resolved, read_roots):
             _deny("lettura fuori dalle radici consentite: " + resolved)
         return
-    if event in ("os.remove", "os.rename", "os.mkdir", "os.rmdir", "os.truncate"):
+    if event in (
+        "os.remove", "os.rename", "os.mkdir", "os.rmdir", "os.truncate",
+        "os.chmod", "os.chown", "os.link", "os.symlink", "os.utime",
+        "os.mknod", "os.mkfifo",
+    ):
         if "filesystem" in granted:
             return
         for arg in args:
@@ -790,8 +861,27 @@ def run_plugin(
             f"plugin {manifest.name} dichiara il permesso filesystem, non concesso "
             "automaticamente: passa allow_filesystem=True solo se ti fidi dell'autore"
         )
-    if max_output_bytes <= 0 or max_input_bytes <= 0:
-        raise PluginError("limiti input/output plugin devono essere positivi")
+    if (
+        isinstance(max_output_bytes, bool)
+        or isinstance(max_input_bytes, bool)
+        or not (0 < max_output_bytes <= 4 * 1024 * 1024)
+        or not (0 < max_input_bytes <= 8 * 1024 * 1024)
+    ):
+        raise PluginError("limiti input/output plugin fuori intervallo consentito")
+    # Rivalida l'entrypoint al momento dell'esecuzione (symlink
+    # sostituito dopo la discovery non deve uscire dalla directory).
+    base = plugin.directory.resolve()
+    entrypoint_now = (base / manifest.entrypoint).resolve()
+    try:
+        entrypoint_now.relative_to(base)
+    except ValueError:
+        raise PluginError(
+            f"plugin {manifest.name}: entrypoint fuori dalla directory del plugin"
+        ) from None
+    if not entrypoint_now.is_file():
+        raise PluginError(
+            f"plugin {manifest.name}: entrypoint non trovato: {manifest.entrypoint}"
+        )
 
     report_dict: Mapping[str, Any] = report or {}
     resolved_target_type = (
@@ -842,8 +932,10 @@ def run_plugin(
 
     timeout = manifest.timeout_seconds
     if timeout_cap is not None:
+        if not math.isfinite(float(timeout_cap)):
+            raise PluginError(f"plugin {manifest.name}: timeout non valido")
         timeout = min(timeout, float(timeout_cap))
-    if timeout <= 0:
+    if not math.isfinite(timeout) or timeout <= 0:
         raise PluginError(f"plugin {manifest.name}: timeout non positivo")
 
     started = time.monotonic()
@@ -856,7 +948,7 @@ def run_plugin(
             "-I",
             "-c",
             _BOOTSTRAP,
-            str(plugin.entrypoint_path),
+            str(entrypoint_now),
             json.dumps(granted),
             json.dumps(_allowed_read_roots(plugin)),
             work_dir,
@@ -893,7 +985,29 @@ def run_plugin(
             feeder.start()
             deadline = started + timeout
             failure: str | None = None
+            last_work_check = 0.0
             while process.poll() is None:
+                if stderr_path.stat().st_size > MAX_STDERR_BYTES:
+                    failure = (
+                        f"plugin {manifest.name}: stderr oltre il limite "
+                        f"di {MAX_STDERR_BYTES} byte, esecuzione interrotta"
+                    )
+                    break
+                now = time.monotonic()
+                if now - last_work_check >= 0.5:
+                    last_work_check = now
+                    work_bytes = sum(
+                        item.stat().st_size
+                        for item in Path(work_dir).rglob("*")
+                        if item.is_file() and not item.is_symlink()
+                    )
+                    if work_bytes > MAX_WORK_BYTES:
+                        failure = (
+                            f"plugin {manifest.name}: file temporanei oltre "
+                            f"il limite di {MAX_WORK_BYTES} byte, "
+                            "esecuzione interrotta"
+                        )
+                        break
                 if stdout_path.stat().st_size > max_output_bytes:
                     failure = (
                         f"plugin {manifest.name}: output oltre il limite "
@@ -914,6 +1028,11 @@ def run_plugin(
             feeder.join(timeout=1.0)
 
         duration = time.monotonic() - started
+        if stderr_path.stat().st_size > MAX_STDERR_BYTES:
+            raise PluginError(
+                f"plugin {manifest.name}: stderr oltre il limite "
+                f"di {MAX_STDERR_BYTES} byte, esecuzione interrotta"
+            )
         output_bytes = stdout_path.read_bytes()[: max_output_bytes + 1]
         if len(output_bytes) > max_output_bytes:
             raise PluginError(
@@ -924,7 +1043,10 @@ def run_plugin(
             stderr_text = stderr_path.read_bytes()[:4000].decode(
                 "utf-8", errors="replace"
             ).strip()
-            detail = f": {stderr_text[-1000:]}" if stderr_text else ""
+            detail = (
+                f": {_redact_secret_values(stderr_text[-1000:])}"
+                if stderr_text else ""
+            )
             raise PluginError(
                 f"plugin {manifest.name}: uscito con codice "
                 f"{process.returncode}{detail}"
@@ -965,8 +1087,12 @@ def run_plugins(
     target: str | None = None,
     allow_network: bool = False,
     allow_filesystem: bool = False,
+    total_timeout: float = DEFAULT_TOTAL_TIMEOUT_SECONDS,
 ) -> PluginRunReport:
     """Esegue i plugin abilitati e pertinenti; un errore non blocca gli altri.
+
+    ``total_timeout`` limita l'intera serie: senza, N plugin da 120 s
+    terrebbero occupata la scansione per N*120 s.
 
     Plugin disabilitati o con target_type non pertinente finiscono in
     ``skipped``; permessi sensibili non concessi e altri errori in
@@ -978,6 +1104,11 @@ def run_plugins(
         target_type or report_dict.get("target_type") or report_dict.get("type") or ""
     ).strip().lower()
 
+    if not math.isfinite(total_timeout) or total_timeout <= 0:
+        total_timeout = DEFAULT_TOTAL_TIMEOUT_SECONDS
+    deadline = time.monotonic() + min(
+        float(total_timeout), DEFAULT_TOTAL_TIMEOUT_SECONDS * 6
+    )
     results: list[PluginResult] = []
     errors: list[Mapping[str, str]] = []
     skipped: list[str] = []
@@ -998,6 +1129,16 @@ def run_plugins(
         ):
             skipped.append(plugin.name)
             continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            errors.append({
+                "plugin": plugin.name,
+                "error": (
+                    f"plugin {plugin.name} non eseguito: tempo totale "
+                    "plugin esaurito"
+                ),
+            })
+            continue
         try:
             results.append(
                 run_plugin(
@@ -1008,6 +1149,7 @@ def run_plugins(
                     target=target,
                     allow_network=allow_network,
                     allow_filesystem=allow_filesystem,
+                    timeout_cap=remaining,
                 )
             )
         except PluginError as exc:
@@ -1019,6 +1161,7 @@ def run_plugins(
 
 __all__ = [
     "DEFAULT_TIMEOUT_SECONDS",
+    "DEFAULT_TOTAL_TIMEOUT_SECONDS",
     "MAX_FINDINGS",
     "MAX_INPUT_BYTES",
     "MAX_OUTPUT_BYTES",

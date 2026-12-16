@@ -1,4 +1,4 @@
-"""Export interoperabili dal modello grafo: STIX 2.1, MISP, CSV, JSONL.
+"""Export interoperabili dal modello grafo: STIX/MISP/CSV/JSON/JSONL/GraphML.
 
 Tutto offline e stdlib. Gli UUID STIX sono deterministici (uuid5 da
 namespace fisso + contenuto): riesportare lo stesso caso produce gli
@@ -15,12 +15,14 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import re
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from .graph_model import redact_text
+from .graph_model import redact_obj, redact_text
 
 _STIX_NS = uuid.UUID("6f9619ff-8b86-d011-b42d-00c04fc964ff")
 _TLP_IDS = {
@@ -54,6 +56,39 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 
 def _values(value: Any) -> list[Any]:
     return list(value) if isinstance(value, (list, tuple)) else []
+
+
+def _safe_json(value: Any) -> Any:
+    """Redazione ricorsiva + valori JSON validi (niente NaN/infiniti)."""
+
+    value = redact_obj(value)
+    if isinstance(value, Mapping):
+        return {str(k): _safe_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_safe_json(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return redact_text(value, 1000)
+
+
+def _csv_cell(value: Any, limit: int = 500) -> str:
+    """Cella CSV redatta e neutra per fogli di calcolo (formula injection)."""
+
+    text = redact_text(value, limit)
+    stripped = text.lstrip(" \t\r\n")
+    if stripped[:1] in {"=", "+", "-", "@", "|", "%"}:
+        return "'" + text
+    return text
+
+
+def _csv_number(value: Any) -> Any:
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, float) and not math.isfinite(value):
+        return ""
+    return value if isinstance(value, (int, float)) else _csv_cell(value, 60)
 
 
 def _now() -> str:
@@ -96,7 +131,7 @@ def export_stix(model: Mapping[str, Any], *, tlp: str = "TLP:AMBER") -> dict[str
         if not isinstance(node, Mapping):
             continue
         node_id = str(node.get("id") or "")
-        label = redact_text(node.get("label"), 300)
+        label = _csv_cell(node.get("label"), 300)
         node_type = str(node.get("type") or "sconosciuto")
         sco_type, sco_prop = _SCO.get(node_type, (None, None))
         if node.get("kind") == "identifier":
@@ -127,7 +162,7 @@ def export_stix(model: Mapping[str, Any], *, tlp: str = "TLP:AMBER") -> dict[str
                     "x_osintr_kind": node.get("kind"),
                     "x_osintr_verdict": node.get("verdict"),
                     "x_osintr_score": node.get("score"),
-                    "x_osintr_provenance": redact_text(node.get("provenance"), 300),
+                    "x_osintr_provenance": _csv_cell(node.get("provenance"), 300),
                     "x_osintr_confidence": _confidence(node.get("confidence")),
                 }
             )
@@ -142,7 +177,7 @@ def export_stix(model: Mapping[str, Any], *, tlp: str = "TLP:AMBER") -> dict[str
                 "case": "organization",
             }.get(node_type, "unknown")
             obj_id = _stix_id("identity", node_id)
-            description = redact_text(node.get("provenance"), 300)
+            description = _csv_cell(node.get("provenance"), 300)
             if node_type == "person":
                 description = (
                     description
@@ -200,7 +235,7 @@ def export_stix(model: Mapping[str, Any], *, tlp: str = "TLP:AMBER") -> dict[str
                 "object_marking_refs": [marking],
                 "x_osintr_edge_kind": edge.get("kind"),
                 "x_osintr_strength": edge.get("strength"),
-                "x_osintr_provenance": redact_text(edge.get("provenance"), 300),
+                "x_osintr_provenance": _csv_cell(edge.get("provenance"), 300),
             }
         )
     for finding in _values(model.get("findings")):
@@ -390,7 +425,7 @@ def export_csv(model: Mapping[str, Any], *, section: str = "entities") -> str:
             if isinstance(finding, Mapping):
                 writer.writerow(
                     [
-                        redact_text(finding.get(f), 500)
+                        _csv_cell(finding.get(f), 500)
                         for f in ("target", "code", "severity", "points", "detail", "source")
                     ]
                 )
@@ -407,14 +442,14 @@ def export_csv(model: Mapping[str, Any], *, section: str = "entities") -> str:
             if isinstance(edge, Mapping):
                 writer.writerow(
                     [
-                        redact_text(labels.get(str(edge.get("source")), edge.get("source")), 300),
-                        redact_text(labels.get(str(edge.get("target")), edge.get("target")), 300),
-                        redact_text(edge.get("kind"), 60),
-                        redact_text(edge.get("strength"), 60),
-                        redact_text(edge.get("confidence"), 60),
-                        redact_text(edge.get("label"), 200),
-                        redact_text(edge.get("reason"), 500),
-                        redact_text(edge.get("provenance"), 300),
+                        _csv_cell(labels.get(str(edge.get("source")), edge.get("source")), 300),
+                        _csv_cell(labels.get(str(edge.get("target")), edge.get("target")), 300),
+                        _csv_cell(edge.get("kind"), 60),
+                        _csv_cell(edge.get("strength"), 60),
+                        _csv_cell(edge.get("confidence"), 60),
+                        _csv_cell(edge.get("label"), 200),
+                        _csv_cell(edge.get("reason"), 500),
+                        _csv_cell(edge.get("provenance"), 300),
                     ]
                 )
     else:
@@ -426,86 +461,158 @@ def export_csv(model: Mapping[str, Any], *, section: str = "entities") -> str:
             if isinstance(node, Mapping):
                 writer.writerow(
                     [
-                        redact_text(node.get("label"), 300),
-                        redact_text(node.get("type"), 80),
-                        redact_text(node.get("kind"), 40),
+                        _csv_cell(node.get("label"), 300),
+                        _csv_cell(node.get("type"), 80),
+                        _csv_cell(node.get("kind"), 40),
                         "si" if node.get("scanned") else "no",
-                        redact_text(node.get("verdict"), 60),
-                        node.get("score") if node.get("score") is not None else "",
-                        node.get("findings_count", 0),
-                        redact_text(node.get("confidence"), 40),
-                        redact_text(node.get("provenance"), 300),
+                        _csv_cell(node.get("verdict"), 60),
+                        _csv_number(node.get("score")),
+                        _csv_number(node.get("findings_count", 0)),
+                        _csv_cell(node.get("confidence"), 40),
+                        _csv_cell(node.get("provenance"), 300),
                     ]
                 )
     return buffer.getvalue()
+
+
+def export_json(model: Mapping[str, Any], *, tlp: str = "TLP:AMBER") -> dict[str, Any]:
+    """Modello grafo JSON versionato, redatto ricorsivamente e deterministico."""
+
+    payload = _safe_json(dict(model))
+    if not isinstance(payload, dict):
+        payload = {}
+    return {
+        "schema": "osintr.graph-model",
+        "schema_version": 1,
+        "tlp": tlp.upper() if tlp.upper() in _TLP_IDS else "TLP:AMBER",
+        "model": payload,
+    }
+
+
+def export_graphml(model: Mapping[str, Any]) -> str:
+    """GraphML (Gephi/yEd) da nodi/archi, con attributi tipizzati e redatti."""
+
+    ns = "http://graphml.graphdrawing.org/xmlns"
+    ET.register_namespace("", ns)
+    root = ET.Element(f"{{{ns}}}graphml")
+    node_keys = [
+        ("label", "string"), ("type", "string"), ("kind", "string"),
+        ("scanned", "boolean"), ("verdict", "string"), ("score", "double"),
+        ("findings_count", "int"), ("confidence", "string"),
+        ("provenance", "string"),
+    ]
+    edge_keys = [
+        ("kind", "string"), ("strength", "string"), ("confidence", "string"),
+        ("label", "string"), ("reason", "string"), ("provenance", "string"),
+    ]
+    for domain, keys in (("node", node_keys), ("edge", edge_keys)):
+        for name, attr_type in keys:
+            ET.SubElement(root, f"{{{ns}}}key", {
+                "id": f"{domain}_{name}", "for": domain,
+                "attr.name": name, "attr.type": attr_type,
+            })
+    graph = ET.SubElement(root, f"{{{ns}}}graph", {
+        "id": "osintr", "edgedefault": "directed",
+    })
+
+    def clean(value: Any, limit: int = 500) -> str:
+        text = redact_text(value, limit)
+        return "".join(ch for ch in text if ch in "\t\n\r" or ord(ch) >= 32)
+
+    def add_data(parent: Any, domain: str, name: str, value: Any) -> None:
+        if value is None or value == "":
+            return
+        if isinstance(value, float) and not math.isfinite(value):
+            return
+        data = ET.SubElement(parent, f"{{{ns}}}data", {"key": f"{domain}_{name}"})
+        if isinstance(value, bool):
+            data.text = "true" if value else "false"
+        elif isinstance(value, (int, float)):
+            data.text = repr(value)
+        else:
+            data.text = clean(value)
+
+    seen: set[str] = set()
+    for node in _values(model.get("nodes")):
+        if not isinstance(node, Mapping):
+            continue
+        node_id = clean(node.get("id"), 200)
+        if not node_id or node_id in seen:
+            continue
+        seen.add(node_id)
+        element = ET.SubElement(graph, f"{{{ns}}}node", {"id": node_id})
+        for name, _ in node_keys:
+            value = node.get(name)
+            if name == "scanned":
+                value = bool(value)
+            add_data(element, "node", name, value)
+    for index, edge in enumerate(_values(model.get("edges"))):
+        if not isinstance(edge, Mapping):
+            continue
+        source, target = clean(edge.get("source"), 200), clean(edge.get("target"), 200)
+        if source not in seen or target not in seen:
+            continue
+        element = ET.SubElement(graph, f"{{{ns}}}edge", {
+            "id": f"e{index}", "source": source, "target": target,
+        })
+        for name, _ in edge_keys:
+            add_data(element, "edge", name, edge.get(name))
+    return ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n"
 
 
 def export_jsonl(model: Mapping[str, Any]) -> str:
     """JSONL: un evento timeline per riga + righe finding/nodo tipizzate."""
 
     lines: list[str] = []
-    for event in _values(model.get("timeline")):
-        if isinstance(event, Mapping):
-            lines.append(
-                json.dumps(
-                    {"record": "timeline", **{k: redact_text(v, 500) for k, v in event.items()}},
-                    ensure_ascii=False,
-                )
-            )
-    for finding in _values(model.get("findings")):
-        if isinstance(finding, Mapping):
-            lines.append(
-                json.dumps(
-                    {
-                        "record": "finding",
-                        **{
-                            k: (redact_text(v, 500) if isinstance(v, str) else v)
-                            for k, v in finding.items()
-                        },
-                    },
-                    ensure_ascii=False,
-                )
-            )
+    for record, section in (("timeline", "timeline"), ("finding", "findings")):
+        for item in _values(model.get(section)):
+            if isinstance(item, Mapping):
+                payload = _safe_json(dict(item))
+                lines.append(json.dumps(
+                    {"record": record, **(payload if isinstance(payload, dict) else {})},
+                    ensure_ascii=False, allow_nan=False,
+                ))
     for node in _values(model.get("nodes")):
         if isinstance(node, Mapping):
-            lines.append(
-                json.dumps(
-                    {
-                        "record": "entity",
-                        "label": redact_text(node.get("label"), 300),
-                        "type": node.get("type"),
-                        "kind": node.get("kind"),
-                        "verdict": node.get("verdict"),
-                        "score": node.get("score"),
-                        "confidence": node.get("confidence"),
-                        "provenance": redact_text(node.get("provenance"), 300),
-                    },
-                    ensure_ascii=False,
-                )
-            )
+            lines.append(json.dumps(_safe_json({
+                "record": "entity",
+                "id": node.get("id"),
+                "label": node.get("label"),
+                "type": node.get("type"),
+                "kind": node.get("kind"),
+                "verdict": node.get("verdict"),
+                "score": node.get("score"),
+                "confidence": node.get("confidence"),
+                "provenance": node.get("provenance"),
+            }), ensure_ascii=False, allow_nan=False))
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-FORMATS = ("html", "stix", "misp", "csv", "jsonl")
+FORMATS = ("html", "stix", "misp", "csv", "json", "jsonl", "graphml")
 
 
 def render_export(model: Mapping[str, Any], fmt: str, *, tlp: str = "TLP:AMBER",
-                  csv_section: str = "entities") -> str:
+                  csv_section: str = "entities", lang: str = "it") -> str:
     """Testo export per formato (html delegato al renderer presentazione)."""
 
     fmt = fmt.lower()
     if fmt == "html":
         from ..presentation.html_report import render_html_report
 
-        return render_html_report(model)
+        return render_html_report(model, lang=lang)
     if fmt == "stix":
         return json.dumps(export_stix(model, tlp=tlp), indent=2, ensure_ascii=False)
     if fmt == "misp":
         return json.dumps(export_misp(model, tlp=tlp), indent=2, ensure_ascii=False)
     if fmt == "csv":
         return export_csv(model, section=csv_section)
+    if fmt == "json":
+        return json.dumps(export_json(model, tlp=tlp), indent=2,
+                          ensure_ascii=False, sort_keys=True, allow_nan=False)
     if fmt == "jsonl":
         return export_jsonl(model)
+    if fmt == "graphml":
+        return export_graphml(model)
     raise ValueError(
         f"formato export non supportato: {fmt} (usa {', '.join(FORMATS)})"
     )
@@ -514,6 +621,8 @@ def render_export(model: Mapping[str, Any], fmt: str, *, tlp: str = "TLP:AMBER",
 __all__ = [
     "FORMATS",
     "export_csv",
+    "export_graphml",
+    "export_json",
     "export_jsonl",
     "export_misp",
     "export_stix",

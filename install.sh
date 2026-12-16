@@ -628,26 +628,33 @@ fi
 
 # Scrittura atomica: prima in un file temporaneo nella stessa cartella,
 # poi spostamento (così un'esecuzione interrotta non lascia un comando a metà).
+# shell_quote VALORE: quoting POSIX sicuro per percorsi con spazi, $, virgolette.
+shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\''/g")"
+}
+
 write_wrapper() {
     _name="$1"
     _tmp="$BIN/.${_name}.tmp.$$"
-    cat > "$_tmp"
+    cat > "$_tmp" || { rm -f "$_tmp"; die "Non riesco a scrivere $BIN/$_name. Controlla permessi/spazio di $BIN."; }
     chmod +x "$_tmp" || { rm -f "$_tmp"; die "Non riesco a rendere eseguibile $BIN/$_name. Controlla i permessi di $BIN."; }
     mv "$_tmp" "$BIN/$_name" || { rm -f "$_tmp"; die "Non riesco a installare $BIN/$_name. Controlla i permessi di $BIN."; }
 }
 
+_here_q="$(shell_quote "$HERE")"
+_pybin_q="$(shell_quote "$PYBIN")"
 write_wrapper osintr <<EOF
 #!/bin/sh
-# Comando generato da install.sh (progetto: $HERE).
+# Comando generato da install.sh.
 # Non modificare a mano: riesegui 'sh install.sh' per rigenerarlo.
-PYTHONPATH="$HERE\${PYTHONPATH:+:\$PYTHONPATH}" exec "$PYBIN" -m osintr "\$@"
+PYTHONPATH=$_here_q\${PYTHONPATH:+:\$PYTHONPATH} exec $_pybin_q -m osintr "\$@"
 EOF
 
 write_wrapper osintr_ext <<EOF
 #!/bin/sh
-# Comando generato da install.sh (progetto: $HERE).
+# Comando generato da install.sh.
 # Non modificare a mano: riesegui 'sh install.sh' per rigenerarlo.
-PYTHONPATH="$HERE\${PYTHONPATH:+:\$PYTHONPATH}" exec "$PYBIN" -c "import sys; from osintr.cli import main_ext; sys.exit(main_ext())" "\$@"
+PYTHONPATH=$_here_q\${PYTHONPATH:+:\$PYTHONPATH} exec $_pybin_q -c "import sys; from osintr.cli import main_ext; sys.exit(main_ext())" "\$@"
 EOF
 
 ok "Comandi installati: $BIN/osintr e $BIN/osintr_ext"
@@ -695,7 +702,8 @@ ok "Verifica delle chiavi completata (le chiavi mancanti sono normali: si impost
 
 echo ""
 ok "Installazione completata."
-echo "  Prova:   osintr <target> --pdf --ofac"
+echo "  Prova:   osintr esempio.com --pivot --ai-advanced"
 echo "  Wallet:  osintr_ext addr <indirizzo> --ofac"
 echo "  Chiavi:  osintr --setup"
 echo "  Aiuto:   osintr --help"
+echo "  Controllo ambiente: osintr --doctor"

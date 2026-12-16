@@ -9,11 +9,13 @@ silent empty result.
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import random
 import re
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any, Mapping
+from urllib.parse import quote, urlsplit
 
 from ..analysis.content import (
     COMMON_ADDITIONAL_PATHS,
@@ -26,6 +28,7 @@ from ..analysis.content import (
     generate_reverse_image_search_links,
     is_junk_email,
 )
+from ..analysis.watchlist import assess_watchlist_matches
 from ..ports.http import HttpClient
 from ._common import (
     SourceResult,
@@ -536,26 +539,80 @@ class WebContentSources:
 
     # -- username ----------------------------------------------------------
     def basic_username_check(self, username: str) -> SourceResult[dict[str, Any]]:
+        """Fallback esistenza handle: mai attribuzione di identita'.
+
+        Un 200 non basta su piattaforme con login-wall/soft-404
+        (X/Instagram/TikTok): senza handle esatto in titolo/meta/canonical
+        l'esito e' inconcludente, non "profilo trovato". 403/429/5xx e
+        redirect sono inconcludenti; solo 404/410 sono assenza decisiva.
+        """
         platforms: dict[str, Any] = {}
+        safe_username = quote(str(username).strip().lstrip("@"), safe="._-")
         for platform, template in BASIC_USERNAME_PLATFORMS.items():
-            url = template.format(u=username)
+            url = template.format(u=safe_username)
             response = get_response(self.http, url, headers=random_headers())
             status = response_status(response)
             if status == 0:
                 platforms[platform] = {
                     "url": url,
+                    "status": "unavailable",
+                    "likely_exists": False,
                     "error": getattr(response, "error", ""),
                 }
+                continue
+            text = response_text(response) if status == 200 else ""
+            lowered = text.casefold()
+            handle = str(username).strip().lstrip("@").casefold()
+            if status in {404, 410}:
+                match_status = "not_found"
+                reason = "risposta 404/410 della piattaforma"
+            elif status == 429:
+                match_status = "rate_limit"
+                reason = "rate-limit: esito inconcludente"
+            elif status in {401, 403} or status >= 500 or 300 <= status < 400:
+                match_status = "unavailable"
+                reason = "blocco/redirect/errore piattaforma: esito inconcludente"
+            elif status == 200 and any(marker in lowered for marker in (
+                "page not found", "user not found", "account not found",
+                "this account doesn't exist", "this account does not exist",
+                "sorry, this page isn't available", "couldn't find this account",
+            )):
+                match_status = "not_found"
+                reason = "pagina 200 con messaggio esplicito di assenza (soft-404)"
+            elif status == 200 and any(marker in lowered for marker in (
+                "captcha", "verify you are human", "security check",
+                "log in to continue", "login to continue", "sign in to continue",
+            )):
+                match_status = "unavailable"
+                reason = "login-wall/challenge: esistenza non verificabile"
+            elif status == 200 and platform in {"GitHub", "Reddit"}:
+                match_status = "found"
+                reason = "endpoint profilo decisivo con risposta 200"
+            elif status == 200 and handle and (
+                f"@{handle}" in lowered
+                or f"/{handle}" in lowered
+                or f'"{handle}"' in lowered
+            ):
+                match_status = "found"
+                reason = "200 con handle esatto in pagina/meta/canonical"
+            elif status == 200:
+                match_status = "unavailable"
+                reason = "200 senza handle esatto verificabile: possibile login-wall/soft-404"
             else:
-                platforms[platform] = {
-                    "url": url,
-                    "status_code": status,
-                    "likely_exists": status == 200,
-                }
+                match_status = "unavailable"
+                reason = f"status HTTP {status} non decisivo"
+            platforms[platform] = {
+                "url": url,
+                "status_code": status,
+                "status": match_status,
+                "likely_exists": match_status == "found",
+                "reason": reason,
+                "identity_assertion": False,
+            }
         return ok_result(
             "basic_username_check",
             {
-                "_note": "controllo euristico basato su status HTTP, meno affidabile di sherlock - falsi positivi/negativi possibili",
+                "_note": "esistenza handle euristica; stesso handle non prova stessa persona (omonimia possibile)",
                 "platforms": platforms,
             },
         )
@@ -569,22 +626,80 @@ class WebContentSources:
         if status != 200:
             return ok_result(source_id, None)
         text = response_text(response)
-        emails = sorted(
-            set(re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text))
-        )
-        title = re.search(
-            r'<meta property="og:title" content="([^"]+)"', text
-        ) or re.search(r"<title>([^<]+)</title>", text)
-        name = title.group(1).strip() if title else None
+        role_localparts = {
+            "abuse", "admin", "contact", "hello", "info", "noreply",
+            "no-reply", "postmaster", "privacy", "sales", "support",
+            "webmaster",
+        }
+        emails = sorted({
+            email for email in extract_emails_clean(text)
+            if "*" not in email
+            and email.split("@", 1)[0].casefold() not in role_localparts
+        })
+        title_match = re.search(
+            r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
+            text, flags=re.IGNORECASE,
+        ) or re.search(r"<title[^>]*>([^<]+)</title>", text, flags=re.IGNORECASE)
+        name = html_lib.unescape(title_match.group(1)).strip() if title_match else None
+        if name:
+            name = re.sub(r"\s+", " ", name).strip(" -|·")
+            # Rimuove suffissi piattaforma; un titolo generico/login
+            # non e' un nome visualizzato e non deve diventare persona.
+            name = re.sub(
+                r"\s*(?:\||-|·|—)\s*(?:GitHub|GitLab|Instagram|TikTok|Reddit|X|Twitter|Facebook|YouTube|LinkedIn)\s*$",
+                "", name, flags=re.IGNORECASE,
+            ).strip()
+            if name.casefold() in {
+                "github", "gitlab", "instagram", "tiktok", "reddit", "x",
+                "twitter", "facebook", "youtube", "linkedin", "login",
+                "log in", "sign in", "page not found", "not found",
+                "account suspended", "profile",
+            } or len(name) < 2:
+                name = None
         if not emails and not name:
             return ok_result(source_id, None)
+        from ..analysis.content import _social_handle_from_url
+        from ..analysis.social_match import normalize_platform_name
+
+        parsed_social = _social_handle_from_url(url)
+        if parsed_social:
+            platform, handle = parsed_social
+        else:
+            # Piattaforma/handle restano utili come provenienza anche
+            # se l'handle non rispetta le regole correnti della
+            # piattaforma (account legacy/rinominato): non inventare
+            # pero' un match, identity_assertion resta False.
+            try:
+                parts = urlsplit(url)
+                platform = normalize_platform_name(parts.hostname or "") or None
+            except ValueError:
+                platform = None
+                parts = urlsplit("")
+            segments = [segment.lstrip("@") for segment in parts.path.split("/") if segment]
+            handle = segments[-1] if segments else None
         return ok_result(
             source_id,
-            {"url": url, "emails_found": emails, "possible_display_name": name},
+            {
+                "url": url,
+                "platform": platform,
+                "handle": handle,
+                "emails_found": emails,
+                "possible_display_name": name,
+                "identity_assertion": False,
+                "_note": "contatti pubblici del profilo osservato; attribuzione al seed da corroborare (omonimia possibile)",
+            },
         )
 
     # -- sanctions name screening -----------------------------------------
-    def sanctions_screening(self, name: str | None) -> SourceResult[dict[str, Any]]:
+    def sanctions_screening(
+        self,
+        name: str | None,
+        *,
+        country: str | None = None,
+        entity_type: str | None = None,
+        date_of_birth: str | None = None,
+        identifiers: Any = None,
+    ) -> SourceResult[dict[str, Any]]:
         source_id = "sanctions_screening"
         key = self.config.trade_gov_api_key
         if not key:
@@ -618,31 +733,46 @@ class WebContentSources:
             )
         try:
             payload = parse_json(response)
-            matches = [
-                {
+            if not isinstance(payload, dict):
+                raise ValueError("payload CSL non e' un oggetto")
+            raw_matches = payload.get("results", [])
+            if not isinstance(raw_matches, list):
+                raise ValueError("payload CSL: results non e' una lista")
+            candidates = []
+            for r in raw_matches[:10]:
+                if not isinstance(r, dict):
+                    continue
+                addresses = r.get("addresses") or []
+                candidates.append({
+                    "id": r.get("entity_number") or r.get("id"),
                     "name": r.get("name"),
+                    "aliases": r.get("alt_names") or r.get("aliases") or [],
                     "source": r.get("source"),
-                    "programs": r.get("programs"),
+                    "programs": r.get("programs") or [],
                     "type": r.get("type"),
-                    "countries": r.get("countries")
-                    or sorted(
-                        {
-                            str(a.get("country"))
-                            for a in (r.get("addresses") or [])
-                            if isinstance(a, dict) and a.get("country")
-                        }
-                    ),
-                }
-                for r in payload.get("results", [])[:10]
-            ]
+                    "countries": r.get("countries") or sorted({
+                        str(a.get("country"))
+                        for a in addresses
+                        if isinstance(a, dict) and a.get("country")
+                    }),
+                    "identifiers": r.get("ids") or r.get("identifiers") or [],
+                    "date_of_birth": r.get("date_of_birth") or r.get("birth_dates"),
+                    "source_url": r.get("source_information_url"),
+                    "start_date": r.get("start_date"),
+                    "end_date": r.get("end_date"),
+                })
+            assessed = assess_watchlist_matches(
+                str(name), candidates, country=country,
+                entity_type=entity_type, date_of_birth=date_of_birth,
+                identifiers=identifiers,
+            )
             return ok_result(
                 source_id,
                 {
                     "query": name,
-                    "match_count": len(matches),
-                    "matches": matches,
+                    **assessed,
                     "_source": "Consolidated Screening List (trade.gov, dati ufficiali governo USA - OFAC/SDN e altre liste)",
-                    "_note": "una corrispondenza per nome non è automaticamente conferma di identità - nomi comuni possono generare falsi positivi, verificare sempre i dettagli",
+                    "_note": assessed["note"],
                 },
                 raw=payload,
             )

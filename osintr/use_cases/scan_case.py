@@ -20,6 +20,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Callable, Optional
 
 from ..analysis.entities import find_company_mentions, incorporation_findings
+from ..analysis.watchlist import assess_watchlist_matches
 from ..analysis.web import SECURITY_HEADERS, _cookie_issues
 from ..domain.findings import Finding
 from .forensic_case import ForensicCase, finalize_case
@@ -109,8 +110,10 @@ def scan_findings(data: dict, lang: str = "it") -> list[Finding]:
     if (
         wb
         and not wb.get("has_any_snapshot")
+        and wb.get("coverage") == "complete"
         and "_available_api_error" not in wb
         and "_cdx_api_error" not in wb
+        and not wb.get("_errors")
     ):
         fs.append(
             Finding(
@@ -276,21 +279,42 @@ def scan_findings(data: dict, lang: str = "it") -> list[Finding]:
     comp = company_from_scan(data)
     sm = _d(comp.get("sanctions"))
     if sm.get("match_count"):
-        srcs = sorted(
-            {str(m.get("source")) for m in _l(sm.get("matches")) if isinstance(m, dict)}
-        )
+        assessed = sm
+        if "classification_counts" not in sm:
+            # Report salvati prima di v0.18.29: riclassifica offline,
+            # mai punti automatici per il solo match_count fuzzy.
+            assessed = assess_watchlist_matches(
+                str(comp.get("company") or ""),
+                [m for m in _l(sm.get("matches")) if isinstance(m, dict)],
+                country=comp.get("country"),
+                entity_type="organizzazione",
+                identifiers=(
+                    [{"type": "vat", "value": comp.get("vat"),
+                      "country": comp.get("country")}] if comp.get("vat") else None
+                ),
+            )
+        matches = _l(assessed.get("matches"))
+        srcs = sorted({
+            str(m.get("source")) for m in matches
+            if isinstance(m, dict) and m.get("source")
+        })
+        points = int(assessed.get("points") or 0)
         fs.append(
             Finding(
                 "INF_SANCTIONS_NAME",
-                "high",
-                "low",
+                "high" if points >= 15 else "medium" if points >= 5 else "low" if points else "info",
+                "medium" if points else "low",
                 "interpretation",
                 "entity",
                 "Consolidated Screening List (trade.gov)",
                 {
                     "name": comp.get("company") or "n/d",
-                    "count": sm["match_count"],
+                    "count": assessed.get("match_count") or len(matches),
                     "sources": ", ".join(srcs),
+                    "classification": assessed.get("strongest_classification"),
+                    "category": assessed.get("strongest_category"),
+                    "watchlist_points": points,
+                    "identity_assertion": False,
                 },
             )
         )
@@ -498,11 +522,47 @@ def extra_sections(data: dict, lang: str = "it") -> list[dict]:
                     f"{t('primi snapshot', 'earliest snapshots')}: {', '.join(map(str, hist[:5])) or 'n/d'}",
                 ]
             )
-        elif "_available_api_error" not in wb and "_cdx_api_error" not in wb:
+        elif wb.get("coverage") == "complete" and not wb.get("_errors"):
             rows.append(
                 [
                     "Wayback Machine",
                     t("nessuno snapshot storico", "no historical snapshot"),
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    "Wayback Machine",
+                    t(
+                        "copertura parziale/non disponibile: assenza non provata",
+                        "partial/unavailable coverage: absence not proven",
+                    ),
+                ]
+            )
+        history = _d(wb.get("archive_history"))
+        if history:
+            rows.append(
+                [
+                    t("Versioni archiviate campionate", "Sampled archived versions"),
+                    f"{history.get('captures_sampled', 'n/d')} "
+                    f"({t('digest distinti', 'distinct digests')}: "
+                    f"{history.get('distinct_digests', 'n/d')}); "
+                    f"{history.get('first_capture_at') or 'n/d'} -> "
+                    f"{history.get('last_capture_at') or 'n/d'}",
+                ]
+            )
+        archived = _d(data.get("archived_homepage"))
+        comparison = _d(archived.get("content_comparison"))
+        if comparison:
+            similarity = comparison.get("text_similarity")
+            rows.append(
+                [
+                    t("Confronto snapshot", "Snapshot comparison"),
+                    f"{comparison.get('classification') or 'n/d'}; "
+                    f"{t('similarita testo', 'text similarity')}: "
+                    f"{similarity if similarity is not None else 'n/d'}; "
+                    f"{t('titolo cambiato', 'title changed')}: "
+                    f"{_d(comparison.get('title')).get('changed', 'n/d')}",
                 ]
             )
     if rows:
@@ -608,8 +668,12 @@ def extra_sections(data: dict, lang: str = "it") -> list[dict]:
                 [
                     t("Screening sanzioni", "Sanctions screening"),
                     t(
-                        f"{sm['match_count']} corrispondenze per nome",
-                        f"{sm['match_count']} name matches",
+                        f"{sm['match_count']} candidati, classificazione "
+                        f"{sm.get('strongest_classification') or 'da riclassificare'} "
+                        f"({sm.get('points', 0)} punti, identita' non attribuita)",
+                        f"{sm['match_count']} candidates, classification "
+                        f"{sm.get('strongest_classification') or 'to reclassify'} "
+                        f"({sm.get('points', 0)} points, identity not asserted)",
                     ),
                 ]
             )
@@ -690,7 +754,7 @@ def case_from_scan(
     # Persistenza completa dei finding: il caso forense (analisi live di
     # sito/JS/economica + INF_*) vive altrimenti solo in memoria e il JSON
     # del target non lo contiene, quindi la rigenerazione offline perde i
-    # finding "live-only" (caso banca-esempio: cookie Wix, analisi JS). Il chiamante
+    # finding "live-only" (caso qzxbank: cookie Wix, analisi JS). Il chiamante
     # (CLI) riscrive il JSON con questi finding dopo aver costruito il caso;
     # ``case_from_scan_offline`` li rilegge da ``site_findings``.
     data["site_findings"] = [f.to_dict() for f in merged]
@@ -743,7 +807,7 @@ def offline_site_findings(data: dict, lang: str = "it") -> list[Finding]:
     Cookie: si leggono da ``http_fingerprint.cookies`` (tutti i Set-Cookie,
     da 2026-12-10) e, in fallback, da ``all_headers["set-cookie"]`` (un solo
     valore: il dict degli header ne collassa diversi). Nei JSON legacy
-    (es. ESEMPIO) sopravvive solo il cookie Cloudflare ``__cf_bm``, che ha
+    (es. QZX) sopravvive solo il cookie Cloudflare ``__cf_bm``, che ha
     tutti gli attributi di sicurezza: i cookie Wix visti dal vivo
     (``ssr-caching`` ecc.) non sono nei dati persistiti e quel finding
     NON e' ricostruibile da quei JSON — va onestamente omesso, non inventato.

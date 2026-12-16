@@ -63,7 +63,7 @@ regola generica).
 | `WEB_LEGAL_MISSING` | 25 | pagine legali assenti (termini/privacy/contatti) |
 | `WEB_LEGAL_THIN` | 25 | pagine legali presenti ma vuote o generiche |
 | `ECO_GUARANTEED` | 25 | rendimento garantito promesso sul sito |
-| `INF_SANCTIONS_NAME` | 8 | nome simile a un soggetto in lista sanzioni |
+| `INF_SANCTIONS_NAME` / `ENT_SANCTION_MATCH` | dinamici 0-30 | classificazione anti-omonimia: sanzioni corroborata 30, probabile 15, possibile 8; watchlist 20/10/5; PEP/debole/conflitto 0; identita mai attribuita |
 | `ENT_DOMAIN_BEFORE_INCORP` | 6 | dominio registrato prima della costituzione della società |
 | `WEB_OLD_SERVER` | 6 | server web obsoleto e non aggiornato |
 | `INF_TYPO_SAME_IP` | 5, **0 se segnale typosquat strutturato conteggiato** | variante typosquat sullo stesso IP del target; duplicato di `similar_domains` |
@@ -114,12 +114,12 @@ azzerati con motivo: `INF_TYPO_*` vs typosquat strutturato,
 ### Calibrazione banda sintetica QZX (13 dicembre 2026, v0.16.0)
 
 Ricalcolo dai JSON reali della banda (nessun dato inventato):
-**cripto-esempio.com 66 → 56 SOSPETTO forte** (finding 50 con cap,
+**alfacripto.com 66 → 56 SOSPETTO forte** (finding 50 con cap,
 gruppo regolatorio 30 = arbitraggio 15 + area clienti 5 + CASP
 conteggiato 10, IntelligenceX 2, typosquat 4, fiducia −10: opacità +
 arbitraggio + CASP + VAT invalida + typosquat non bastano per ALTO
 RISCHIO senza provvedimento/vittime/prova di illecito);
-**qzxloteria.com 49 → 44 SOSPETTO** (opacità legale cap 25,
+**qzxlotteria.com 49 → 44 SOSPETTO** (opacità legale cap 25,
 DOM_YOUNG 5, noindex 8, admin 3, AbuseIPDB condiviso 12→5,
 IntelligenceX 6, 1 variante typosquat +2, fiducia −10);
 **qzxbank.com.br 32 SOSPETTO** (opacità 25 + dominio prima della
@@ -361,8 +361,11 @@ header e metadati sono falsificabili, un segnale non prova un falso.
 - `EMAIL_SPOOFING_STRONG` (+25): autenticazione SPF/DKIM/DMARC
   fallita + mittente disallineato (From vs Return-Path/Reply-To).
 - `EMAIL_AUTH_FAIL` (+15), `EMAIL_EXECUTABLE_ATTACHMENT` (+20).
+- `EMAIL_AUTH_WEAK` (+3): postura SPF/DMARC debole/assente da DNS pubblico
+  (finding aggregato unico, segnale tecnico debole, mai prova di frode);
+  `EMAIL_DISPOSABLE` (+8): dominio di posta temporanea noto.
 - `DOC_MACRO_EXTERNAL_LINKS` (+25): macro VBA + link esterni.
-- `DOC_PDF_JAVASCRIPT` (+20), `DOC_DATE_INCONSISTENT` (+8).
+- `DOC_PDF_JAVASCRIPT` (+20), `DOC_EXTERNAL_FIELDS` (+20, campi DDE/link esterni, mai eseguiti), `DOC_DATE_INCONSISTENT` (+8), `DOC_FORMAT_MISMATCH` (+8, estensione diversa dal contenuto), `DOC_DATE_FUTURE` (+3). `DOC_TOO_LARGE`/`DOC_MANY_PARTS` (+0): limiti di copertura dichiarati, non rischio.
 - Altri segnali (auth debole, macro da sola, link esterni, autore
   assente) pesano per severita' x confidenza come gli altri finding.
 
@@ -437,4 +440,22 @@ decisivi (`additional_pages`, `discovered_company_analysis`,
 copertura e' insufficiente in modo esplicito
 (`coverage_insufficient=true`, `insufficient_data=true`) e PULITO e'
 vietato. L'IA avanzata (`--ai-advanced`) e' consultiva e separata:
-non modifica punteggio, verdetto, correlazioni o coda pivot.
+non modifica punteggio, verdetto o correlazioni. In cascata
+(`--ai-pivot`/`--ai-advanced`, v0.18.12, audit v0.18.13) l'IA puo' proporre solo la
+pertinenza dei target gia' ammessi dalle regole, con citazioni
+validate dal motore; il riordino avviene dentro fasce deterministiche
+(profondita', forza, classe identificatore) e non cambia inclusione,
+tetti, budget, punteggio o verdetto. Senza IA o in errore/timeout la
+coda e' identica a quella a regole.
+
+
+Verdetto di rete (v0.18.13): PULITO richiede copertura pertinente completa: ogni target pertinente deve avere scansione completa con verdetto PULITO e nessun segnale debole condiviso. Errori, parziali o verdetti mancanti producono DA VERIFICARE con coverage, decision_basis e next_checks espliciti; le correlazioni forti duplicate contano una sola volta nel bonus.
+
+
+Spiegazioni IA (v0.18.33): ogni affermazione, limite e sintesi deve citare
+evidenze esistenti e pertinenti. Citazioni inventate, identificatori non
+presenti nelle evidenze citate, verdetto/punteggio contraddetti e fonti
+saltate/in errore raccontate come pulite/negative vengono scartati e
+conteggiati. Entita' e pivot IA possono riferirsi solo a ID forniti dal
+motore; un nome simile senza corroborazione non puo' restare probabile.
+L'IA resta consultiva e non modifica punteggio o verdetto.

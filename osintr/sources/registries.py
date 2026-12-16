@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from ..analysis.watchlist import assess_watchlist_matches
 from ..ports.http import HttpClient
 from ._common import (
     SourceResult,
@@ -607,8 +609,19 @@ class RegistrySources:
                         else None
                     ),
                     "identificador_socio": partner.get("identificador_de_socio"),
+                    # Rappresentante legale annidato: soggetto distinto
+                    # dal socio, conservato per vista normalizzata.
+                    "nome_representante_legal": partner.get(
+                        "nome_representante_legal"
+                    ),
+                    "qualificacao_representante_legal": partner.get(
+                        "qualificacao_representante_legal"
+                    ),
                 }
-                for partner in payload.get("qsa", [])
+                for partner in (
+                    payload.get("qsa")
+                    if isinstance(payload.get("qsa"), list) else []
+                )
                 if isinstance(partner, dict)
             ],
             "uf": payload.get("uf"),
@@ -680,8 +693,11 @@ class RegistrySources:
                         },
                         metadata={"tentativi_registro": attempts},
                     )
-                if status == 0 or status == 429 or status >= 500:
+                if status == 429:
+                    break  # quota/frequenza: fallback, mai retry immediato
+                if status == 0 or status >= 500:
                     if retry == 0:
+                        time.sleep(0.5)
                         continue
                     break
                 failure: SourceResult[Any] | None = http_failure(source_id, response)
@@ -830,6 +846,7 @@ class RegistrySources:
         attempts: list[dict[str, Any]] = []
         payload: dict[str, Any] | None = None
         used_variant = query
+        rate_limited = False
         # ATIVA prima (meno omonimie); se zero, riprova senza filtro
         # situazione: una societa' baixada resta un collegamento reale.
         for variant in variants:
@@ -853,7 +870,12 @@ class RegistrySources:
                         "variante": variant, "solo_ativa": ativa_only,
                         "tentativo": retry + 1, "http_status": status,
                     })
-                    if status == 0 or status == 429 or status >= 500:
+                    if status == 429:
+                        rate_limited = True
+                        break
+                    if status == 0 or status >= 500:
+                        if retry == 0:
+                            time.sleep(0.5)
                         continue
                     if not 200 <= status < 300:
                         break
@@ -865,10 +887,12 @@ class RegistrySources:
                         payload = parsed
                         used_variant = variant
                     break
+                if rate_limited:
+                    break
                 if payload is not None and int(payload.get("total") or 0) > 0:
                     break
                 payload = None
-            if payload is not None:
+            if payload is not None or rate_limited:
                 break
         if payload is None:
             # Ultima risposta valida con total=0 non e' un errore: ma
@@ -1091,13 +1115,28 @@ class RegistrySources:
             return error_result(source_id, str(exc))
 
     def opensanctions(
-        self, name: str, key: str | None
-    ) -> SourceResult[list[dict[str, Any]]]:
+        self,
+        name: str,
+        key: str | None,
+        *,
+        country: str | None = None,
+        entity_type: str | None = None,
+        date_of_birth: str | None = None,
+        identifiers: Any = None,
+    ) -> SourceResult[dict[str, Any]]:
         source_id = "opensanctions"
         if not key:
             return skipped_result(source_id, "OPENSANCTIONS_API_KEY non impostata")
+        schema = "Person" if str(entity_type or "").lower() in {
+            "person", "individual", "persona"
+        } else "Company"
+        properties: dict[str, list[str]] = {"name": [name]}
+        if country:
+            properties["country"] = [str(country).upper()]
+        if date_of_birth:
+            properties["birthDate"] = [str(date_of_birth)]
         body = json.dumps(
-            {"queries": {"q1": {"schema": "Company", "properties": {"name": [name]}}}}
+            {"queries": {"q1": {"schema": schema, "properties": properties}}}
         ).encode()
         response = post_bytes(
             self.http,
@@ -1114,22 +1153,57 @@ class RegistrySources:
             return failure
         try:
             payload = parse_json(response)
-            results = (((payload or {}).get("responses") or {}).get("q1") or {}).get(
+            if not isinstance(payload, dict):
+                raise ValueError("payload OpenSanctions non e' un oggetto")
+            results = (((payload.get("responses") or {}).get("q1") or {}).get(
                 "results", []
+            ))
+            if not isinstance(results, list):
+                raise ValueError("payload OpenSanctions: results non e' una lista")
+            candidates = []
+            for item in results[:20]:
+                if not isinstance(item, dict) or not item.get("match"):
+                    continue
+                props = item.get("properties") or {}
+                if not isinstance(props, dict):
+                    props = {}
+                def values(*keys: str) -> list[str]:
+                    out: list[str] = []
+                    for prop in keys:
+                        raw = props.get(prop) or []
+                        if isinstance(raw, (str, bytes)):
+                            raw = [raw]
+                        if isinstance(raw, list):
+                            out.extend(str(v) for v in raw if v)
+                    return out
+                identifier_values = []
+                for prop in (
+                    "registrationNumber", "taxNumber", "leiCode",
+                    "idNumber", "passportNumber",
+                ):
+                    identifier_values.extend(
+                        {"type": prop, "value": value}
+                        for value in values(prop)
+                    )
+                candidates.append({
+                    "id": item.get("id"),
+                    "name": item.get("caption") or (values("name") or [None])[0],
+                    "aliases": values("alias", "weakAlias", "previousName"),
+                    "schema": item.get("schema"),
+                    "type": item.get("schema"),
+                    "score": item.get("score"),
+                    "datasets": item.get("datasets") or [],
+                    "topics": values("topics") or item.get("topics") or [],
+                    "countries": values("country", "nationality", "jurisdiction"),
+                    "date_of_birth": values("birthDate"),
+                    "identifiers": identifier_values,
+                    "source": "OpenSanctions",
+                })
+            assessed = assess_watchlist_matches(
+                name, candidates, country=country, entity_type=entity_type,
+                date_of_birth=date_of_birth, identifiers=identifiers,
             )
-            return ok_result(
-                source_id,
-                [
-                    {
-                        "name": item.get("caption"),
-                        "score": item.get("score"),
-                        "datasets": item.get("datasets", []),
-                    }
-                    for item in results
-                    if item.get("match")
-                ],
-                raw=payload,
-            )
+            return ok_result(source_id, assessed, raw=payload)
         except (AttributeError, TypeError, ValueError) as exc:
             return error_result(source_id, str(exc))
 

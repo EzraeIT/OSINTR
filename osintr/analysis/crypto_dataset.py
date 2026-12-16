@@ -57,7 +57,7 @@ import urllib.request
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 SCHEMA_VERSION = 1
 SUPPORTED_SCHEMA_VERSIONS = (1,)
@@ -779,9 +779,14 @@ def parse_csv(text: str | bytes) -> CryptoDataset:
         except UnicodeDecodeError:
             raise CryptoDatasetError("dataset CSV non e' UTF-8 valido") from None
     reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames:
+    try:
+        fieldnames = reader.fieldnames
+        rows = list(reader)
+    except csv.Error as exc:
+        raise CryptoDatasetError(f"dataset CSV non leggibile: {exc}") from None
+    if not fieldnames:
         raise CryptoDatasetError("dataset CSV vuoto: intestazione mancante")
-    headers = [name.strip().lower() for name in reader.fieldnames if name]
+    headers = [name.strip().lower() for name in fieldnames if name]
     canonical = [_FIELD_ALIASES.get(name, name) for name in headers]
     unknown = [name for name in canonical if name not in _LABEL_FIELDS]
     if unknown:
@@ -795,13 +800,13 @@ def parse_csv(text: str | bytes) -> CryptoDataset:
             f"dataset CSV: colonne obbligatorie mancanti: {', '.join(sorted(missing))}"
         )
     raw_labels = []
-    for row_number, row in enumerate(reader, start=2):
+    for row_number, row in enumerate(rows, start=2):
         if row is None or all(
             value is None or not str(value).strip() for value in row.values()
         ):
             continue
         item: dict[str, Any] = {}
-        for original, canon in zip(reader.fieldnames, canonical):
+        for original, canon in zip(fieldnames, canonical):
             value = row.get(original)
             item[canon] = value.strip() if isinstance(value, str) else value
         raw_labels.append((row_number, item))
@@ -1047,10 +1052,7 @@ def _check_download_url(url: str) -> str:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
-    if address is not None and (
-        address.is_private or address.is_loopback or address.is_link_local
-        or address.is_reserved or address.is_multicast
-    ):
+    if address is not None and not address.is_global:
         raise CryptoDatasetError(
             "aggiornamento da IP privato/riservato rifiutato: usa update_from_file"
         )
@@ -1076,10 +1078,9 @@ def update_from_url(
     validato per intero nello schema v1 prima del merge. Se qualcosa
     fallisce, il dataset esistente resta intatto.
 
-    Limite onesto: il controllo anti-SSRF copre host letterali; la
-    risoluzione DNS di un hostname pubblico non viene pinnata, quindi
-    l'URL va scelto dall'utente da una fonte fidata (idealmente con
-    ``expected_sha256``).
+    Il download usa il client HTTP pinnato del progetto: DNS validato
+    pubblico e connessione a quell'IP a ogni redirect HTTPS. Resta
+    consigliato ``expected_sha256`` per l'integrita' del contenuto.
     """
     checked_url = _check_download_url(url)
     if expected_sha256 is not None and not _SHA256_RE.match(expected_sha256.strip()):
@@ -1093,11 +1094,15 @@ def update_from_url(
         method="GET",
     )
     open_url = opener
-    if open_url is None:
-        built = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
-        open_url = built.open
     try:
-        with open_url(request, timeout=timeout) as response:
+        if open_url is None:
+            from ..sources.http_client import download_https_pinned
+            raw = download_https_pinned(checked_url, timeout=timeout, max_bytes=max_bytes, headers={"User-Agent": "osintr-crypto-dataset/1", "Accept": "application/json, text/csv"})
+            response = None
+        else:
+            response = open_url(request, timeout=timeout)
+        if response is not None:
+          with response:
             final_url = getattr(response, "geturl", lambda: checked_url)()
             if urllib.parse.urlparse(final_url).scheme != "https":
                 raise CryptoDatasetError(

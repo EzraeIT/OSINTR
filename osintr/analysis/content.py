@@ -8,8 +8,9 @@ from __future__ import annotations
 from .html_text import html_to_text
 
 import re
+from html.parser import HTMLParser
 from typing import Any, Iterable, Mapping
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin, urlsplit
 
 try:  # optional dependency, kept optional as in the legacy runtime
     import phonenumbers
@@ -71,20 +72,75 @@ def extract_emails_clean(text: str) -> list[str]:
     return sorted(set(e for e in raw if not is_junk_email(e)))
 
 
-SOCIAL_MEDIA_PATTERNS = {
-    "twitter_x": re.compile(
-        r"(?:twitter\.com|x\.com)/(?!intent|share|search|hashtag)([A-Za-z0-9_]{2,30})"
-    ),
-    "instagram": re.compile(
-        r"instagram\.com/(?!p/|reel/|explore)([A-Za-z0-9_.]{2,30})"
-    ),
-    "github": re.compile(r"github\.com/(?!orgs/|sponsors)([A-Za-z0-9-]{2,39})"),
-    "youtube": re.compile(r"youtube\.com/(?:@|channel/|c/)([A-Za-z0-9_-]{2,30})"),
-    "tiktok": re.compile(r"tiktok\.com/@([A-Za-z0-9_.]{2,30})"),
-    "linkedin_company": re.compile(r"linkedin\.com/company/([A-Za-z0-9-]{2,60})"),
-    "facebook": re.compile(r"facebook\.com/(?!sharer|share)([A-Za-z0-9.]{2,50})"),
+# Host esatti -> piattaforma. Il confronto avviene sull'host parsato,
+# mai per sottostringa: "max.com" non e' x.com e "notinstagram.com"
+# non e' instagram.com.
+_SOCIAL_HOSTS = {
+    "twitter.com": "twitter_x",
+    "x.com": "twitter_x",
+    "instagram.com": "instagram",
+    "github.com": "github",
+    "youtube.com": "youtube",
+    "tiktok.com": "tiktok",
+    "linkedin.com": "linkedin_company",
+    "facebook.com": "facebook",
+    "t.me": "telegram",
+    "telegram.me": "telegram",
+    "reddit.com": "reddit",
 }
 
+# Segmenti riservati/di servizio: non sono handle ufficiali. Senza
+# questa lista facebook.com/groups, instagram.com/accounts o
+# github.com/login diventavano "profili" e inquinavano la cascata.
+_SOCIAL_RESERVED = {
+    "twitter_x": {
+        "about", "account", "compose", "download", "explore", "hashtag",
+        "help", "home", "i", "intent", "jobs", "login", "logout",
+        "messages", "notifications", "privacy", "search", "settings",
+        "share", "signup", "tos",
+    },
+    "instagram": {
+        "about", "accounts", "api", "challenge", "developer", "direct",
+        "download", "explore", "legal", "oauth", "p", "privacy", "reel",
+        "reels", "stories", "tv", "web",
+    },
+    "github": {
+        "about", "account", "apps", "codespaces", "collections",
+        "contact", "dashboard", "enterprise", "events", "explore",
+        "features", "gist", "issues", "join", "login", "logout",
+        "marketplace", "new", "notifications", "organizations", "orgs",
+        "pricing", "pulls", "search", "security", "settings", "signup",
+        "site", "sponsors", "topics", "trending",
+    },
+    "facebook": {
+        "about", "ads", "business", "campaign", "dialog", "events",
+        "gaming", "groups", "help", "home", "login", "marketplace",
+        "messages", "notifications", "pages", "people", "plugins",
+        "policies", "privacy", "profile.php", "public", "search",
+        "settings", "share", "sharer", "sharer.php", "signup", "watch",
+    },
+    "telegram": {
+        "addstickers", "blog", "faq", "iv", "joinchat", "proxy", "s",
+        "share", "socks",
+    },
+    "reddit": {
+        "about", "account", "advertising", "best", "community", "help",
+        "hot", "login", "new", "popular", "r", "register", "rising",
+        "search", "settings", "submit", "top", "user", "users",
+    },
+}
+
+_SOCIAL_HANDLE_RULES = {
+    "twitter_x": re.compile(r"^[A-Za-z0-9_]{1,15}$"),
+    "instagram": re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._]{0,28}[A-Za-z0-9_])?$"),
+    "github": re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$"),
+    "youtube": re.compile(r"^[A-Za-z0-9._-]{3,30}$"),
+    "tiktok": re.compile(r"^[A-Za-z0-9._]{2,24}$"),
+    "linkedin_company": re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{1,99}$"),
+    "facebook": re.compile(r"^[A-Za-z0-9.]{5,50}$"),
+    "telegram": re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$"),
+    "reddit": re.compile(r"^[A-Za-z0-9_-]{3,20}$"),
+}
 
 # Handle noti come boilerplate di piattaforme/librerie, non account reali del sito -
 # compaiono spesso nel codice JS/widget di siti costruiti con questi builder (es. Wix
@@ -94,25 +150,130 @@ KNOWN_PLATFORM_NOISE = {
     "twitter_x": {"bolt", "wix", "squarespace", "wordpressdotcom", "shopify"},
 }
 
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
+
+
+class _SocialLinkParser(HTMLParser):
+    """Raccoglie href/content fuori da script/style, senza eseguire HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.urls: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lowered = tag.casefold()
+        if lowered in {"script", "style", "noscript", "template"}:
+            self._skip += 1
+            return
+        if self._skip:
+            return
+        attributes = {name.casefold(): value or "" for name, value in attrs}
+        for attribute in ("href", "content"):
+            value = attributes.get(attribute, "").strip()
+            if value:
+                self.urls.extend(_URL_IN_TEXT_RE.findall(value))
+                if value.casefold().startswith(("http://", "https://", "//")):
+                    self.urls.append(value)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.casefold() in {"script", "style", "noscript", "template"} and self._skip:
+            self._skip -= 1
+
+
+def _social_handle_from_url(url: str) -> tuple[str, str] | None:
+    candidate = str(url or "").strip().rstrip(".,;:!?")
+    if candidate.startswith("//"):
+        candidate = "https:" + candidate
+    try:
+        parts = urlsplit(candidate)
+        host = (parts.hostname or "").casefold().removeprefix("www.")
+        # Credenziali nell'URL e porte non standard sono segnali di
+        # link costruiti/ostili, non profili ufficiali da seguire.
+        if parts.scheme.casefold() not in {"http", "https"} or parts.username or parts.password:
+            return None
+        if parts.port not in {None, 80, 443}:
+            return None
+    except ValueError:
+        return None
+    platform = _SOCIAL_HOSTS.get(host)
+    if not platform:
+        return None
+    segments = [unquote(segment).strip() for segment in parts.path.split("/") if segment]
+    if not segments:
+        return None
+    first = segments[0].casefold()
+    handle = ""
+    if platform == "youtube":
+        if first.startswith("@"):
+            handle = segments[0][1:]
+        elif first in {"channel", "c", "user"} and len(segments) > 1:
+            handle = segments[1]
+        else:
+            return None
+    elif platform == "tiktok":
+        if not first.startswith("@"):
+            return None
+        handle = segments[0][1:]
+    elif platform == "linkedin_company":
+        if first != "company" or len(segments) < 2:
+            return None
+        handle = segments[1]
+    elif platform == "reddit":
+        if first in {"user", "u"} and len(segments) > 1:
+            handle = segments[1]
+        else:
+            return None
+    elif platform == "facebook" and first == "pages":
+        # facebook.com/pages/<nome>/<id>: il nome da solo non e' un
+        # handle univoco; non trasformarlo in username da pivotare.
+        return None
+    else:
+        handle = segments[0].lstrip("@")
+    handle = handle.strip().rstrip(".,;:!?")
+    if handle.casefold() in _SOCIAL_RESERVED.get(platform, set()):
+        return None
+    if ".." in handle or not _SOCIAL_HANDLE_RULES[platform].match(handle):
+        return None
+    if handle.casefold() in KNOWN_PLATFORM_NOISE.get(platform, set()):
+        return None
+    return platform, handle
+
 
 def extract_social_media_links(text: str) -> dict[str, list[str]]:
-    """Estrae gli handle dei profili social ufficiali linkati dal sito (footer/header
-    'Seguici su...') - sono dichiarati dal titolare stesso, quindi un punto di partenza
-    solido e a bassa ambiguità per un pivot username. Cerca SOLO nell'HTML visibile,
-    escludendo gli script (dove i siti costruiti con builder come Wix/Squarespace
-    inseriscono riferimenti al proprio codice/librerie, facilmente scambiabili per
-    account social del sito)."""
-    # rimuove blocchi <script> e <style> prima della ricerca - il codice interno di
-    # questi tag non è mai un link cliccabile per l'utente, solo codice/config
-    visible_text = html_to_text(text)
+    """Handle social dichiarati dal sito, da href reali e testo visibile.
 
-    found = {}
-    for platform, pattern in SOCIAL_MEDIA_PATTERNS.items():
-        matches = sorted(set(pattern.findall(visible_text)))
-        noise = KNOWN_PLATFORM_NOISE.get(platform, set())
-        matches = [m for m in matches if m.lower() not in noise]
-        if matches:
-            found[platform] = matches[:3]
+    I link footer sono spesso solo icone: l'URL sta nell'attributo
+    ``href``, non nel testo. Script/style/noscript/template restano
+    esclusi (boilerplate builder). Host e percorsi di servizio sono
+    validati esattamente; share/intent/groups/login non sono profili.
+    Deduplica case-insensitive mantenendo l'ordine di apparizione.
+    """
+    raw = str(text or "")
+    urls: list[str] = []
+    parser = _SocialLinkParser()
+    try:
+        parser.feed(raw)
+        parser.close()
+        urls.extend(parser.urls)
+    except Exception:
+        pass
+    urls.extend(_URL_IN_TEXT_RE.findall(html_to_text(raw)))
+
+    found: dict[str, list[str]] = {}
+    seen: dict[str, set[str]] = {}
+    for url in urls:
+        parsed = _social_handle_from_url(url)
+        if not parsed:
+            continue
+        platform, handle = parsed
+        key = handle.casefold()
+        if key in seen.setdefault(platform, set()):
+            continue
+        seen[platform].add(key)
+        bucket = found.setdefault(platform, [])
+        if len(bucket) < 3:
+            bucket.append(handle)
     return found
 
 
@@ -121,19 +282,23 @@ CRYPTO_ADDRESS_PATTERNS = {
     "ethereum": re.compile(r"\b0x[a-fA-F0-9]{40}\b"),
     "tron": re.compile(r"\bT[1-9A-HJ-NP-Za-km-z]{33}\b"),
 }
+_CHAIN_ALIASES = {"bitcoin": "btc", "ethereum": "evm", "solana": "sol"}
 
 
-def extract_crypto_addresses(text: str, max_per_chain: int = 3) -> dict[str, list[str]]:
-    """Estrae indirizzi wallet dal testo della pagina (Bitcoin, Ethereum, Tron/USDT-TRC20
-    - quest'ultimo comune nelle truffe di investimento in America Latina). Regex mirate
-    per evitare falsi positivi da altre stringhe alfanumeriche presenti nell'HTML."""
-    found = {}
-    for chain, pattern in CRYPTO_ADDRESS_PATTERNS.items():
-        matches = sorted(set(pattern.findall(text)))
-        if matches:
-            found[chain] = matches[:max_per_chain]
-    return found
+def extract_crypto_addresses(text: str, max_per_chain: int = 50) -> dict[str, list[str]]:
+    """Estrae wallet checksum-validi di tutte le famiglie supportate.
 
+    Chiavi = famiglia (evm/btc/ltc/tron/doge/sol/xrp/xlm). Solana solo
+    con contesto esplicito (vedi addresses.find_addresses): una stringa
+    base58 generica non diventa wallet per somiglianza.
+    """
+    from .addresses import find_addresses
+    found: dict[str, list[str]] = {}
+    for hit in find_addresses(text or ""):
+        bucket = found.setdefault(hit.family, [])
+        if hit.address not in bucket and len(bucket) < max_per_chain:
+            bucket.append(hit.address)
+    return {chain: sorted(values) for chain, values in sorted(found.items())}
 
 CNPJ_PATTERN = re.compile(r"\b(?:\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{14})\b")
 # prefissi paese UE più comuni per intercettare Partite IVA nel testo (IT prioritario
@@ -496,9 +661,11 @@ def analyze_phone(number: str) -> dict[str, Any]:
             "valid": phonenumbers.is_valid_number(parsed),
             "possible": phonenumbers.is_possible_number(parsed),
             "country_code": parsed.country_code,
-            "national_number": parsed.national_number,
+            # Stringa: l'intero perderebbe lo zero iniziale dei fissi IT.
+            "national_number": ("0" * (parsed.number_of_leading_zeros if parsed.italian_leading_zero else 0)) + str(parsed.national_number),
             "region": geocoder.description_for_number(parsed, "it"),
             "carrier": carrier.name_for_number(parsed, "it"),
+            "carrier_note": "operatore originario del prefisso: la portabilita' (MNP) puo' averlo cambiato, non e' l'operatore attuale certo",
             "line_type_code": int(type_code),
             "line_type": PHONE_TYPE_LABELS.get(
                 int(type_code), f"Codice sconosciuto ({type_code})"
@@ -516,29 +683,68 @@ def analyze_phone(number: str) -> dict[str, Any]:
         return {"error": str(e)}
 
 
+def _canonical_profile_url(value: Any) -> str:
+    """URL profilo sicuro/deduplicabile, o stringa vuota.
+
+    Query e fragment vengono rimossi: possono contenere token di
+    tracking/sessione e non servono a identificare il profilo.
+    Credenziali incorporate e porte non standard sono rifiutate.
+    """
+    match = _URL_IN_TEXT_RE.search(str(value or ""))
+    if not match:
+        return ""
+    candidate = match.group(0).rstrip(".,;:!?")
+    try:
+        parts = urlsplit(candidate)
+        host = (parts.hostname or "").casefold()
+        if parts.scheme.casefold() not in {"http", "https"} or not host:
+            return ""
+        if parts.username or parts.password or parts.port not in {None, 80, 443}:
+            return ""
+    except ValueError:
+        return ""
+    path = re.sub(r"/{2,}", "/", parts.path or "/")
+    if path != "/":
+        path = path.rstrip("/")
+    return f"{parts.scheme.casefold()}://{host}{path}"
+
+
 def extract_profile_urls(footprint_result: Mapping[str, Any]) -> list[str]:
-    """Estrae gli URL dei profili trovati (da sherlock, socialscan o dal fallback)
-    per poterli visitare ed estrarne email/nome eventualmente pubblicati in bio."""
-    urls = set()
+    """URL profili trovati, in ordine deterministico e deduplicati.
 
-    sherlock = footprint_result.get("sherlock", {})
-    for line in sherlock.get("found_on", []):
-        m = re.search(r"https?://\S+", line)
-        if m:
-            urls.add(m.group(0).rstrip(".,)"))
+    Include Maigret (prima ignorato: i suoi profili non venivano mai
+    controllati per contatti pubblici) oltre a Sherlock/socialscan e
+    fallback. Il tetto resta 8 per non allungare troppo la scansione;
+    l'ordine segue la priorita' delle fonti, non un set casuale.
+    """
+    urls: list[str] = []
+    seen: set[str] = set()
 
-    socialscan = footprint_result.get("socialscan", {})
-    for line in socialscan.get("taken_on", []):
-        m = re.search(r"https?://\S+", line)
-        if m:
-            urls.add(m.group(0).rstrip(".,)"))
+    def add(value: Any) -> None:
+        url = _canonical_profile_url(value)
+        if url and url.casefold() not in seen and len(urls) < 8:
+            seen.add(url.casefold())
+            urls.append(url)
 
+    if not isinstance(footprint_result, Mapping):
+        return urls
+    for source in ("sherlock", "maigret", "socialscan"):
+        payload = footprint_result.get(source, {})
+        if not isinstance(payload, Mapping):
+            continue
+        for key in ("found_on", "taken_on"):
+            values = payload.get(key, [])
+            if isinstance(values, (list, tuple)):
+                for line in values:
+                    add(line)
     platforms = footprint_result.get("platforms", {})  # fallback_basic
-    for info in platforms.values():
-        if isinstance(info, dict) and info.get("likely_exists"):
-            urls.add(info["url"])
-
-    return list(urls)[:8]  # tetto per non allungare troppo la scansione
+    if isinstance(platforms, Mapping):
+        for info in platforms.values():
+            if isinstance(info, Mapping) and (
+                info.get("likely_exists") or info.get("status") == "found"
+            ):
+                add(info.get("url"))
+    return urls
 
 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
@@ -581,12 +787,14 @@ def merge_site_findings(
 ) -> dict[str, Any]:
     """Union homepage and additional-page findings so pivots see everything."""
     merged_crypto: dict[str, list[str]] = {}
-    for chain in ("bitcoin", "ethereum", "tron"):
-        values = set(homepage.get("crypto_addresses_found", {}).get(chain, [])) | set(
-            pages.get("crypto_found", {}).get(chain, [])
-        )
-        if values:
-            merged_crypto[chain] = sorted(values)
+    for source in (homepage.get("crypto_addresses_found", {}), pages.get("crypto_found", {})):
+        if not isinstance(source, Mapping):
+            continue
+        for chain, values in source.items():
+            family = _CHAIN_ALIASES.get(str(chain), str(chain))
+            merged = set(merged_crypto.get(family, [])) | {str(v) for v in values or []}
+            if merged:
+                merged_crypto[family] = sorted(merged)
     merged_ids: dict[str, list[str]] = {}
     for kind in ("cnpj", "piva"):
         values = set(homepage.get("company_ids_found", {}).get(kind, [])) | set(

@@ -35,9 +35,9 @@ try:
 except ImportError:  # pragma: no cover
     HAS_PDF = False
 
-WALLET_TRON = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
-CNPJ_369 = "11.222.333/0001-81"
-CNPJ_CEARA_SPE = "44.555.666/0001-81"
+WALLET_TRON = "TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj"
+CNPJ_369 = "44.555.666/0001-81"
+CNPJ_CEARA_SPE = "33.444.555/0001-81"
 
 
 def _domain_report():
@@ -50,7 +50,7 @@ def _domain_report():
         "scanned_at": "2026-12-10T15:16:00+00:00",
         "whois": {
             "raw": (
-                "domain: qzxbank.com.br\nowner: MARIO ESEMPIO\n"
+                "domain: qzxbank.com.br\nowner: MARCO SINTETICO\n"
                 "nserver: ns51.domaincontrol.com\nnserver: ns52.domaincontrol.com\n"
                 "created: 20240908 #28432449\nexpires: 20340908"
             )
@@ -67,25 +67,25 @@ def _domain_report():
                 "<!DOCTYPE html>\n<html lang=\"pt\">\n<head>\n"
                 "  <meta charset='utf-8'>\n"
             ),
-            "emails_found": ["cliente@qzxbank.org"],
+            "emails_found": ["cliente@qzxbank.example"],
             "phones_found": [],
             "crypto_addresses_found": {},
-            "company_ids_found": {"cnpj": ["77.888.999/0001-81"]},
+            "company_ids_found": {"cnpj": ["55.666.777/0001-81"]},
         },
         "additional_pages": {"pages_found": ["https://qzxbank.com.br/privacy-policy"]},
         "discovered_company_analysis": {
             "cnpj": {
-                "77.888.999/0001-81": {
+                "55.666.777/0001-81": {
                     "registry": {
                         "razao_social": "QZX INTERMEDIACAO FINANCEIRA LTDA",
                         "situacao_cadastral": "ATIVA",
                         "data_inicio_atividade": "2024-10-04",
                         "socios": [
                             {
-                                "nome": "ANNA ESEMPIO",
+                                "nome": "ANA SYNTHETICA LIMA SILVA",
                                 "qualificacao": "Sócio-Administrador",
                             },
-                            {"nome": "MARIO ESEMPIO", "qualificacao": "Sócio"},
+                            {"nome": "MARCO SINTETICO", "qualificacao": "Sócio"},
                         ],
                     }
                 }
@@ -169,7 +169,7 @@ def _cnpj_report(cnpj, company, socios):
                 {"nome": name, "qualificacao": role} for name, role in socios
             ],
         },
-        "raw_sources": {"brasilapi_cnpj": {"ddd_telefone_1": "1100000000"}},
+        "raw_sources": {"brasilapi_cnpj": {"ddd_telefone_1": "8540000001"}},
         "source_status": {
             "brasilapi_cnpj": {"status": "ok"},
             "sanctions_screening": {"status": "ok"},
@@ -213,8 +213,8 @@ class TestSourceOutcomes(unittest.TestCase):
     def test_brasilapi_cnpj_found_from_company_registry(self):
         data = _cnpj_report(
             CNPJ_369,
-            "QZX PARTICIPACOES LTDA",
-            [("ANNA ESEMPIO", "Sócio-Administrador")],
+            "123 EXEMPLO PARTICIPACOES LTDA",
+            [("ANA SYNTHETICA LIMA SILVA", "Sócio-Administrador")],
         )
         by_source = {r["source"]: r["outcome"] for r in _source_outcomes(data)}
         self.assertEqual(by_source["brasilapi_cnpj"], "found")
@@ -256,11 +256,11 @@ class TestNetworkCaseFixes(unittest.TestCase):
                 "cnpj",
                 _cnpj_report(
                     CNPJ_369,
-                    "QZX PARTICIPACOES LTDA",
+                    "123 EXEMPLO PARTICIPACOES LTDA",
                     [
-                        ("ANNA ESEMPIO", "Sócio-Administrador"),
-                        ("ANDREA ESEMPIO", "Sócio Pessoa Física Residente no Exterior"),
-                        ("CARMELO ESEMPIO", "Sócio"),
+                        ("ANA SYNTHETICA LIMA SILVA", "Sócio-Administrador"),
+                        ("SOCIO SINTETICO UM", "Sócio Pessoa Física Residente no Exterior"),
+                        ("SOCIO SINTETICO DOIS", "Sócio"),
                     ],
                 ),
             )
@@ -268,25 +268,25 @@ class TestNetworkCaseFixes(unittest.TestCase):
         case = build_network_case(entries, [], lang="it")
         partners = case["targets"][0]["overview"]["partners"]
         self.assertEqual(len(partners), 3)
-        self.assertIn("ANDREA ESEMPIO (Sócio Pessoa Física Residente no Exterior)", partners)
-        self.assertIn("CARMELO ESEMPIO (Sócio)", partners)
+        self.assertIn("SOCIO SINTETICO UM (Sócio Pessoa Física Residente no Exterior)", partners)
+        self.assertIn("SOCIO SINTETICO DOIS (Sócio)", partners)
         # Gli amministratori restano solo quelli con ruolo dirigenziale.
         self.assertEqual(
-            case["targets"][0]["overview"]["admins"], ["ANNA ESEMPIO"]
+            case["targets"][0]["overview"]["admins"], ["ANA SYNTHETICA LIMA SILVA"]
         )
 
     def test_spelling_note_detected(self):
         # Il nominativo del registro diventa soggetto solo se condiviso da
         # almeno 2 target (come nella fixture: 3 CNPJ + dominio).
         entries = [
-            NetworkEntry("Ana Esempio", "person", _fake_report("Ana Esempio", "person")),
+            NetworkEntry("Ana Sintetica Lima Silva", "person", _fake_report("Ana Sintetica Lima Silva", "person")),
             NetworkEntry(
                 CNPJ_369,
                 "cnpj",
                 _cnpj_report(
                     CNPJ_369,
-                    "QZX PARTICIPACOES LTDA",
-                    [("ANNA ESEMPIO", "Sócio-Administrador")],
+                    "123 EXEMPLO PARTICIPACOES LTDA",
+                    [("ANA SYNTHETICA LIMA SILVA", "Sócio-Administrador")],
                 ),
             ),
             NetworkEntry(
@@ -295,7 +295,7 @@ class TestNetworkCaseFixes(unittest.TestCase):
                 _cnpj_report(
                     CNPJ_CEARA_SPE,
                     "QZX LOTTERIA EXEMPLO SPE LTDA",
-                    [("ANNA ESEMPIO", "Sócio-Administrador")],
+                    [("ANA SYNTHETICA LIMA SILVA", "Sócio-Administrador")],
                 ),
             ),
         ]
@@ -307,13 +307,13 @@ class TestNetworkCaseFixes(unittest.TestCase):
         )
         self.assertEqual(
             case["spelling_notes"],
-            [{"target": "Ana Esempio", "registry": "ANNA ESEMPIO"}],
+            [{"target": "Ana Sintetica Lima Silva", "registry": "ANA SYNTHETICA LIMA SILVA"}],
         )
 
     def test_bare_cnpj_note_is_formatted(self):
         case = {
             "assessment": {"level": "low"},
-            "entity": {"query": {"vat": "77888999000181"}},
+            "entity": {"query": {"vat": "55666777000181"}},
             "findings": [],
         }
         built = build_network_case(
@@ -321,7 +321,7 @@ class TestNetworkCaseFixes(unittest.TestCase):
             [],
             lang="it",
         )
-        self.assertEqual(built["targets"][0]["note"], "CNPJ 77.888.999/0001-81")
+        self.assertEqual(built["targets"][0]["note"], "CNPJ 55.666.777/0001-81")
 
     def test_isp_display_name_normalized(self):
         built = build_network_case(
@@ -365,7 +365,7 @@ class TestNetworkPdfRendering(unittest.TestCase):
 
         domain = _domain_report()
         case = case_from_scan_offline(domain, lang="it")
-        iban = _fake_report("DE89370400440532013000", "iban")
+        iban = _fake_report("PT50000000000000000000001", "iban")
         iban["source_status"] = {
             "scanner": {
                 "status": "skipped",
@@ -373,30 +373,30 @@ class TestNetworkPdfRendering(unittest.TestCase):
             }
         }
         entries = [
-            NetworkEntry("qzxbank.com.br", "domain", domain, case, "./report_QZX/qzxbank.json"),
+            NetworkEntry("qzxbank.com.br", "domain", domain, case, "./report_caso/qzxbank.json"),
             NetworkEntry(WALLET_TRON, "wallet_tron", _fake_report(WALLET_TRON, "wallet_tron")),
-            NetworkEntry("Ana Esempio", "person", _fake_report("Ana Esempio", "person")),
+            NetworkEntry("Ana Sintetica Lima Silva", "person", _fake_report("Ana Sintetica Lima Silva", "person")),
             NetworkEntry(
                 CNPJ_369,
                 "cnpj",
                 _cnpj_report(
                     CNPJ_369,
-                    "QZX PARTICIPACOES LTDA",
+                    "123 EXEMPLO PARTICIPACOES LTDA",
                     [
-                        ("ANNA ESEMPIO", "Sócio-Administrador"),
-                        ("ANDREA ESEMPIO", "Sócio Pessoa Física Residente no Exterior"),
-                        ("CARMELO ESEMPIO", "Sócio"),
+                        ("ANA SYNTHETICA LIMA SILVA", "Sócio-Administrador"),
+                        ("SOCIO SINTETICO UM", "Sócio Pessoa Física Residente no Exterior"),
+                        ("SOCIO SINTETICO DOIS", "Sócio"),
                     ],
                 ),
             ),
-            NetworkEntry("DE89370400440532013000", "iban", iban),
+            NetworkEntry("PT50000000000000000000001", "iban", iban),
         ]
         reports = {e.target: dict(e.data) for e in entries}
         net_case = build_network_case(
             entries,
             find_correlations(reports),
-            analyst="l'utente",
-            case_ref="QZX-CTA-001",
+            analyst="Analista",
+            case_ref="CASO-CTA-001",
             lang="it",
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -410,8 +410,8 @@ class TestNetworkPdfRendering(unittest.TestCase):
     def test_no_midword_splits_in_long_names(self):
         text = self._render_text()
         # Wallet troncato con ellissi, mai spezzato a meta' parola.
-        self.assertIn("TR7NHqjeKQxGTCi8...otSzgjLj6t", text)
-        self.assertNotIn("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t".replace("ZY4","ZY 4"), text)
+        self.assertIn("TA4Y62o6YC2Zsc...Q7X9zTnj", text)  # short(14,8) grafo
+        self.assertNotIn("TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zT nj", text)
         # Nome di fonte lungo intero, mai spezzato.
         self.assertIn("discovered_contacts_analysis", text)
         self.assertNotIn("discovered_contacts_analysi s", text)
@@ -424,15 +424,15 @@ class TestNetworkPdfRendering(unittest.TestCase):
 
     def test_all_partners_and_clarifications_in_pdf(self):
         text = self._render_text()
-        self.assertIn("ANDREA ESEMPIO", text)
-        self.assertIn("CARMELO ESEMPIO", text)
+        self.assertIn("SOCIO SINTETICO UM", text)
+        self.assertIn("SOCIO SINTETICO DOIS", text)
         self.assertIn("Società", text)
         self.assertNotIn("Societa'", text)
         # Finding HIGH spiegato: sito vs registro.
         self.assertIn("registro pubblico, non dal sito", text)
         # Discrepanza di ortografia segnalata.
         self.assertIn("Attenzione all'ortografia", text)
-        self.assertIn("Ana Esempio", text)
+        self.assertIn("Ana Sintetica Lima Silva", text)
         # Errori provider in italiano, codici interni tolti.
         self.assertIn("quota esaurita", text)
         self.assertIn("dismesso il 30 settembre 2026", text)
@@ -447,8 +447,8 @@ class TestProvenanceEdges(unittest.TestCase):
     def _entries(self):
         return [
             NetworkEntry(
-                "qzxloteria.com", "domain",
-                _fake_report("qzxloteria.com", "domain"),
+                "qzxlotteria.com", "domain",
+                _fake_report("qzxlotteria.com", "domain"),
             ),
             NetworkEntry(
                 "QZX CLUB", "company_name",
@@ -468,14 +468,14 @@ class TestProvenanceEdges(unittest.TestCase):
         # verso nodo mai scansionato e un duplicato esatto.
         return [
             {
-                "from_target": "qzxloteria.com",
+                "from_target": "qzxlotteria.com",
                 "value": "QZX CLUB",
                 "type": "company_name",
                 "source": "domain_pivot",
                 "reason": "marchio dichiarato sul sito",
             },
             {
-                "from": "qzxloteria.com",
+                "from": "qzxlotteria.com",
                 "to": "QZX LOTTERIA",
                 "source": "web_search",
                 "reason": "nome nel footer del sito",
@@ -488,13 +488,13 @@ class TestProvenanceEdges(unittest.TestCase):
                 "reason": "username citato nei dati della societa'",
             },
             {
-                "from_target": "qzxloteria.com",
+                "from_target": "qzxlotteria.com",
                 "value": "MAI SCANSIONATO",
                 "source": "web_search",
                 "reason": "non deve entrare nella mappa",
             },
             {
-                "from_target": "qzxloteria.com",
+                "from_target": "qzxlotteria.com",
                 "value": "QZX CLUB",
                 "source": "domain_pivot",
                 "reason": "marchio dichiarato sul sito",
@@ -510,13 +510,13 @@ class TestProvenanceEdges(unittest.TestCase):
             case["provenance_edges"],
             [
                 {
-                    "from": "qzxloteria.com",
+                    "from": "qzxlotteria.com",
                     "to": "QZX CLUB",
                     "source": "domain_pivot",
                     "reason": "marchio dichiarato sul sito",
                 },
                 {
-                    "from": "qzxloteria.com",
+                    "from": "qzxlotteria.com",
                     "to": "QZX LOTTERIA",
                     "source": "web_search",
                     "reason": "nome nel footer del sito",
@@ -535,7 +535,7 @@ class TestProvenanceEdges(unittest.TestCase):
             linked.update((edge["from"], edge["to"]))
         self.assertEqual(
             linked,
-            {"qzxloteria.com", "QZX CLUB", "QZX LOTTERIA", "qzxclub"},
+            {"qzxlotteria.com", "QZX CLUB", "QZX LOTTERIA", "qzxclub"},
         )
 
     def test_no_provenance_by_default(self):
@@ -585,8 +585,8 @@ class TestProvenancePdfRendering(TestProvenanceEdges):
         self.assertIn("Arco blu puntinato: provenienza nella cascata", text)
         self.assertIn("Non e' una correlazione", text)
         self.assertIn("Provenienza nella cascata (da -> a):", text)
-        self.assertIn("qzxloteria.com -> QZX CLUB", text)
-        self.assertIn("qzxloteria.com -> QZX LOTTERIA", text)
+        self.assertIn("qzxlotteria.com -> QZX CLUB", text)
+        self.assertIn("qzxlotteria.com -> QZX LOTTERIA", text)
         self.assertIn("QZX CLUB -> qzxclub", text)
         self.assertIn("fonte: domain_pivot", text)
         self.assertIn("motivo: marchio dichiarato sul sito", text)
@@ -597,7 +597,7 @@ class TestProvenancePdfRendering(TestProvenanceEdges):
         _, text = self._render("en")
         self.assertIn("Dotted blue edge: provenance in the pivot cascade", text)
         self.assertIn("Cascade provenance (from -> to):", text)
-        self.assertIn("qzxloteria.com -> QZX CLUB", text)
+        self.assertIn("qzxlotteria.com -> QZX CLUB", text)
         self.assertIn("source: domain_pivot", text)
         self.assertIn("reason: marchio dichiarato sul sito", text)
         self.assertNotIn("isolated nodes", text)

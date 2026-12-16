@@ -14,6 +14,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from ..domain.correlations import Correlation, CorrelationIndex
+from .company_people import company_people_from_registry
 
 
 REVERSE_IP_SIGNAL_THRESHOLD = 15
@@ -105,7 +106,10 @@ def _host(value: Any) -> str:
     text = str(value or "").strip().lower()
     if not text:
         return ""
-    host = urlsplit(text if "://" in text else f"https://{text}").hostname or ""
+    try:
+        host = urlsplit(text if "://" in text else f"https://{text}").hostname or ""
+    except ValueError:
+        return ""
     return host.removeprefix("www.").rstrip(".")
 
 
@@ -125,9 +129,9 @@ def normalize_phone(value: Any) -> str:
 def canonical_phone(value: Any) -> str:
     """Forma canonica di un telefono brasiliano (o del numero dato).
 
-    ``+558530000001`` e ``8530000001`` (la forma registrata in
+    ``+558540000001`` e ``8540000001`` (la forma registrata in
     ``ddd_telefone_1`` dei registri CNPJ) diventano entrambi
-    ``558530000001``: i numeri di 13 cifre con prefisso 55 restano tali,
+    ``558540000001``: i numeri di 13 cifre con prefisso 55 restano tali,
     i numeri di 10 cifre (DDD + fisso) o 11 cifre (DDD + cellulare)
     ricevono il prefisso 55. I numeri segnaposto (tutti zeri o tutte
     cifre uguali), quelli con meno di 8 cifre e quelli che restano vuoti
@@ -200,25 +204,31 @@ def _contact_values(section: Mapping[str, Any], strong: list[tuple[str, str, str
 
 def _partners(section: Mapping[str, Any], administrators_only: bool = False) -> list[str]:
     names: list[str] = []
-    items = _values(section.get("socios")) or _values(section.get("qsa"))
-    for item in items:
-        socio = _mapping(item)
-        name = socio.get("nome") or socio.get("nome_socio") or socio.get("name")
-        role = str(
-            socio.get("qualificacao") or socio.get("qualificacao_socio") or socio.get("role") or ""
-        ).lower()
-        if administrators_only and not any(
-            word in role
-            for word in ("administrador", "presidente", "diretor", "director", "manager")
-        ):
+    for person in company_people_from_registry(section):
+        if person.get("subject_type") == "persona_giuridica":
             continue
-        if name:
-            names.append(_person_name(name))
+        if administrators_only and person.get("role_category") not in {
+            "amministratore", "socio_amministratore",
+        }:
+            continue
+        names.append(_person_name(person["name"]))
     return names
 
 
 def _administrators(section: Mapping[str, Any]) -> list[str]:
     return _partners(section, administrators_only=True)
+
+
+def _company_person_kind(person: Mapping[str, Any]) -> str:
+    category = person.get("role_category")
+    former = bool(person.get("former"))
+    if category in {"amministratore", "socio_amministratore"}:
+        return "Ex amministratore societario" if former else "Amministratore societario"
+    if category == "rappresentante_legale":
+        return "Ex rappresentante legale societario" if former else "Rappresentante legale societario"
+    if category == "socio":
+        return "Ex socio societario" if former else "Socio societario"
+    return "Soggetto societario collegato"
 
 
 def _append_person_fingerprints(
@@ -345,10 +355,14 @@ def extract_fingerprints_with_provenance(
             value = section.get(key)
             if isinstance(value, str) and len(value.strip()) >= 3:
                 _add(weak, "Nome commerciale", _person_name(value), source)
-        for name in _partners(section):
-            _append_person_fingerprints(weak, "Socio societario", name, source)
-        for name in _administrators(section):
-            _append_person_fingerprints(weak, "Amministratore societario", name, source)
+        for person in company_people_from_registry(section, source=source):
+            if person.get("subject_type") == "persona_giuridica":
+                if person.get("company_id"):
+                    _add(strong, "CNPJ", person["company_id"], source)
+                continue
+            _append_person_fingerprints(
+                weak, _company_person_kind(person), person["name"], source
+            )
         for key in ("telefone", "telefone_1", "ddd_telefone_1", "ddd_telefone_2", "phone"):
             canonical = canonical_phone(section.get(key))
             if canonical:
@@ -371,10 +385,27 @@ def extract_fingerprints_with_provenance(
             host = _host(section.get(key))
             if host and "." in host:
                 _add(strong, "Dominio", host, source)
-    for person in _values(data.get("linked_people")):
-        name = _mapping(person).get("name")
+    for raw_person in _values(data.get("linked_people")):
+        person_map = _mapping(raw_person)
+        name = person_map.get("name")
         if name:
-            _append_person_fingerprints(weak, "Socio societario", name, "registro societario")
+            from .company_people import classify_company_role
+
+            category = person_map.get("role_category") or classify_company_role(
+                person_map.get("relation") or person_map.get("role")
+            )
+            former = (
+                person_map.get("status") == "cessato_dichiarato"
+                or str(person_map.get("relation") or "").casefold().startswith("ex ")
+            )
+            _append_person_fingerprints(
+                weak,
+                _company_person_kind(
+                    {"role_category": category, "former": former}
+                ),
+                name,
+                "registro societario",
+            )
 
     # I telefoni registrati (es. ddd_telefone_1 nei dati CNPJ) sono
     # identificativi forti: collegano il target telefono alle società.
@@ -502,7 +533,7 @@ def _names_by_target(
         collected = {
             value
             for kind, value in weak
-            if kind in {"Nome persona", "WHOIS owner/person", "Amministratore societario", "Socio societario", "Persona target", "Ragione sociale"}
+            if kind in {"Nome persona", "WHOIS owner/person", "Amministratore societario", "Ex amministratore societario", "Rappresentante legale societario", "Ex rappresentante legale societario", "Socio societario", "Ex socio societario", "Soggetto societario collegato", "Persona target", "Ragione sociale"}
         }
         for section_name in ("company_registry", "portugal_registry"):
             section = _mapping(data.get(section_name))
@@ -517,33 +548,49 @@ def _names_by_target(
 
 _PERSON_CORRELATION_PRIORITY = {
     "Amministratore societario": 0,
-    "Socio societario": 1,
-    "WHOIS owner/person": 2,
-    "Persona target": 3,
-    "Nome persona": 4,
+    "Rappresentante legale societario": 1,
+    "Socio societario": 2,
+    "Ex amministratore societario": 3,
+    "Ex rappresentante legale societario": 4,
+    "Ex socio societario": 5,
+    "Soggetto societario collegato": 6,
+    "WHOIS owner/person": 7,
+    "Persona target": 8,
+    "Nome persona": 9,
 }
 
 
 def _dedupe_person_correlations(correlations):
-    """Unisci duplicati persona stesso valore e stessi target.
+    """Unisci duplicati stesso identificatore e stessi target.
 
     Lo stesso socio veniva emesso anche come generico "Nome persona"
     (e un amministratore anche come socio): tieni il tipo piu'
-    specifico, unisci provenance/sources senza perdere l'origine.
-    Target diversi restano correlazioni distinte.
+    specifico, unisci provenance/sources/contraddizioni senza perdere
+    l'origine. Vale anche per gli altri tipi: formato diverso dello
+    stesso telefono/email e target in ordine diverso sono una prova
+    sola. Target diversi restano correlazioni distinte.
     """
+
+    from .executive import _contradiction_list, _fold, _identifier_key
 
     merged = {}
     order = []
     for item in correlations:
-        if item.get("type") not in _PERSON_CORRELATION_PRIORITY:
-            key = ("other", item.get("type"), item.get("value"), tuple(item.get("targets") or ()))
-            merged[key] = item
-            order.append(key)
-            continue
-        key = ("person", _person_name(item.get("value") or ""), tuple(item.get("targets") or ()))
+        targets = tuple(sorted({str(t) for t in item.get("targets") or ()}))
+        folded_type = _fold(item.get("type"))
+        if item.get("type") in _PERSON_CORRELATION_PRIORITY:
+            key = ("person", _person_name(item.get("value") or ""), targets)
+        elif "email" in folded_type:
+            key = ("email", _identifier_key(item.get("type"), item.get("value")), targets)
+        elif "telefono" in folded_type or "phone" in folded_type:
+            key = ("telefono", _identifier_key(item.get("type"), item.get("value")), targets)
+        elif "wallet" in folded_type:
+            key = ("wallet", _identifier_key(item.get("type"), item.get("value")), targets)
+        else:
+            key = ("other", folded_type, _identifier_key(item.get("type"), item.get("value")), targets)
         if key not in merged:
             merged[key] = dict(item)
+            merged[key]["targets"] = list(targets)
             order.append(key)
             continue
         current = merged[key]
@@ -555,12 +602,20 @@ def _dedupe_person_correlations(correlations):
         for target, values in (item.get("provenance") or {}).items():
             provenance[target] = sorted(set(provenance.get(target, [])) | set(values))
         sources = sorted(set(current.get("sources") or []) | set(item.get("sources") or []))
-        if _PERSON_CORRELATION_PRIORITY[item["type"]] < _PERSON_CORRELATION_PRIORITY[current["type"]]:
-            winner = dict(item)
-        else:
-            winner = current
+        contradictions = sorted(
+            set(_contradiction_list(current)) | set(_contradiction_list(item)),
+            key=_fold,
+        )
+        current_priority = _PERSON_CORRELATION_PRIORITY.get(current.get("type"), 9)
+        item_priority = _PERSON_CORRELATION_PRIORITY.get(item.get("type"), 9)
+        winner = dict(item) if item_priority < current_priority else current
+        if str(current.get("strength")) == "strong" or str(item.get("strength")) == "strong":
+            winner["strength"] = "strong"
+        winner["targets"] = list(targets)
         winner["provenance"] = provenance
         winner["sources"] = sources
+        if contradictions:
+            winner["contradictions"] = contradictions
         merged[key] = winner
     return [merged[key] for key in order]
 
@@ -573,8 +628,13 @@ def _provisional_review(item):
     Implementazione originale.
     """
     prov=item.get("provenance") or {}
-    citations=[{"target":t,"sources":sorted(prov.get(t) or [])} for t in item.get("targets") or []]
-    independent=len({tuple(c["sources"]) for c in citations if c["sources"]})
+    citations=[{"target":t,"sources":sorted(set(prov.get(t) or []))} for t in item.get("targets") or []]
+    # Indipendenza = famiglie di provenienza distinte: alias/mirror della
+    # stessa catena (RDAP/WHOIS, sito/homepage) non corroborano due volte,
+    # e input utente/report interno non sono evidenza indipendente.
+    from .executive import _NON_EVIDENCE_FAMILIES, source_families
+    families = source_families(prov) | source_families(item.get("sources"))
+    independent=len(families - _NON_EVIDENCE_FAMILIES)
     return {
         "status": "provisional",
         "identity_assertion": False,
@@ -591,6 +651,15 @@ def _attach_review(item):
     item["review"]=review
     item["review_status"]="provisional"
     item["identity_assertion"]=False
+    # Lettura entita'/confidenza deterministica: chiarisce omonimia,
+    # infrastruttura condivisa e solidita' senza attribuire identita'.
+    from .executive import _entity_status, calibrate_evidence_confidence
+    status, note = _entity_status(item)
+    item["entity_status"] = status
+    item["entity_note"] = note
+    item["evidence_confidence"] = calibrate_evidence_confidence(
+        {**item, "independent_source_groups": review["independent_source_groups"]}
+    )
     return item
 
 

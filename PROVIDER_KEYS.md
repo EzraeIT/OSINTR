@@ -28,9 +28,9 @@
   `openrouter/free` OK); il client del tool sul VM non riesce a
   raggiungerle per la guardia anti-SSRF + proxy di egresso (stesso
   blocco di Gemini), quindi la verifica con `osintr --ai-test` va fatta
-  sul dispositivo dell'utente. Restano da creare le chiavi gratuite
+  sul dispositivo di Giorgio. Restano da creare le chiavi gratuite
   Tronscan e Mapillary (vedi sotto). SecurityTrails è a pagamento
-  (verificato dall'utente il 12 dicembre 2026). BscScan non ha una
+  (verificato da Giorgio il 12 dicembre 2026). BscScan non ha una
   chiave separata: usa l'API unificata Etherscan V2 (`chainid=56`)
   con la stessa `ETHERSCAN_API_KEY`, ma la BNB Chain richiede un
   piano Etherscan a pagamento (chainlist ufficiale, verificata live
@@ -63,10 +63,10 @@ dall'11 dicembre 2026 anche `ABUSECH_API_KEY`,
 BscScan è stato rimosso: BscScan riusa `ETHERSCAN_API_KEY` via Etherscan V2
 `chainid=56`, con BNB Chain a pagamento; sempre il 12 dicembre 2026
 (v0.4.0) è stato aggiunto `HUNTER_API_KEY`, chiave gratuita Hunter.io:
-il modulo resta dormiente finché l'utente non crea l'account gratuito
+il modulo resta dormiente finché Giorgio non crea l'account gratuito
 e inserisce la chiave; sempre il 12 dicembre 2026 (v0.5.0) è stato
 aggiunto `OPENCELLID_API_KEY`, chiave gratuita OpenCelliD con
-registrazione su opencellid.org: modulo dormiente finché Analista non
+registrazione su opencellid.org: modulo dormiente finché Giorgio non
 crea l'account e inserisce la chiave). Nessuna chiave è più solo manuale: in alternativa si può
 sempre impostare una variabile d'ambiente con lo stesso nome, oppure
 aggiungerla a `~/.osintr/config.json` (stesso formato JSON, chiave =
@@ -92,7 +92,7 @@ chiamata di rete**. Verificato con mock in `tests/test_providers_mock.py`
 | 8 | `OPENROUTER_API_KEY` | **OpenRouter** — sintesi/analisi di riserva, stesso prompt di Gemini (`OpenRouterSource`, `openrouter.ai/api/v1/chat/completions`, header `Authorization: Bearer`) — modello `openrouter/free` (router sui modelli gratuiti, che ruotano) | https://openrouter.ai/keys | Sì |
 | 9 | `ETHERSCAN_API_KEY` | **Etherscan V2** — token transfer di un wallet EVM (`BlockchainSources.explorer_tokentx`) e saldo BNB + trasferimenti BEP-20 BscScan (`BscScanSource`, `api.etherscan.io/v2/api?chainid=56`, param `apikey`): **una sola chiave, nessuno slot BscScan separato**. Attenzione: Ethereum (chainid 1) è nel piano gratuito, la BNB Chain (chainid 56) richiede un piano a pagamento (chainlist ufficiale verificata live il 12 dicembre 2026) | https://etherscan.io/apis | Sì |
 | 10 | `TRADE_GOV_API_KEY` | **Trade.gov Consolidated Screening List** — screening sanzioni per nome (`WebContentSources.sanctions_screening`, `data.trade.gov/.../v1/search`, header `subscription-key:`) | https://developer.trade.gov (account gratuito, sottoscrivere la CSL API) | Sì |
-| 11 | `INSTAGRAM_SESSION_ID` | **Instagram / Toutatis** — cookie `sessionid` del login personale dell'utente (`ScannerConfig.instagram_session_id`, `scanners/username.py`) — **non è una chiave API**: è un cookie di sessione, scade e va rinnovato dopo un login. **Disabilitata per scelta dell'utente (10 dicembre 2026): modulo spento, non chiesta dal wizard** | Login Instagram personale (vedi documentazione Toutatis) | No (scelta utente) |
+| 11 | `INSTAGRAM_SESSION_ID` | **Instagram / Toutatis** — cookie `sessionid` del login personale di Giorgio (`ScannerConfig.instagram_session_id`, `scanners/username.py`) — **non è una chiave API**: è un cookie di sessione, scade e va rinnovato dopo un login. **Disabilitata per scelta dell'utente (10 dicembre 2026): modulo spento, non chiesta dal wizard** | Login Instagram personale (vedi documentazione Toutatis) | No (scelta utente) |
 | 12 | `OPENCORPORATES_API_KEY` | **OpenCorporates** — ricerca società (`RegistrySources.opencorporates`, `api.opencorporates.com/v0.4/companies/search`, param `api_token`) — **API a pagamento** | https://opencorporates.com | Sì |
 | 13 | `COMPANIES_HOUSE_KEY` | **Companies House (UK)** — ricerca società GB (`RegistrySources.companies_house`, `api.company-information.service.gov.uk`, Basic auth `key:`) | https://developer.company-information.service.gov.uk | Sì |
 | 14 | `OPENSANCTIONS_API_KEY` | **OpenSanctions** — match sanzioni/PEP per nome società (`RegistrySources.opensanctions`, `api.opensanctions.org/match/default`, header `ApiKey`) | https://www.opensanctions.org | Sì |
@@ -101,7 +101,7 @@ chiamata di rete**. Verificato con mock in `tests/test_providers_mock.py`
 | 17 | `URLSCAN_API_KEY` | **urlscan.io** — scansioni sito (`UrlscanSources`, `urlscan.io/api/v1`, header `API-Key`) — opzionale: la ricerca funziona senza chiave; scansioni gratis: 5.000 pubbliche/giorno | https://urlscan.io/user/signup/ | Opzionale |
 | 18 | `GREYNOISE_API_KEY` | **GreyNoise Community** — rumore di massa (`greynoise_check`, `api.greynoise.io/v3/community`, header `key`) — opzionale: senza chiave 10 ricerche/giorno, con account gratuito 50/settimana | https://viz.greynoise.io/signup | Opzionale |
 | 19 | `ABUSECH_API_KEY` | **abuse.ch** — URLhaus + ThreatFox + MalwareBazaar (`AbuseChSource`, `urlhaus-api.abuse.ch`, `threatfox-api.abuse.ch`, `mb-api.abuse.ch`, header `Auth-Key`) — **OBBLIGATORIA dal giugno 2025: senza chiave risponde 401**. Verificata valida l'11 dicembre 2026 (ThreatFox HTTP 200) | https://auth.abuse.ch | Sì |
-| 20 | `SECURITYTRAILS_API_KEY` | **SecurityTrails** — sottodomini, storia DNS, WHOIS storico (`SecurityTrailsSource`, `api.securitytrails.com/v1`, header `APIKEY`) — **a pagamento** (verificato dall'utente il 12 dicembre 2026; senza chiave il modulo resta dormiente) | https://securitytrails.com/app/account/credentials | Sì |
+| 20 | `SECURITYTRAILS_API_KEY` | **SecurityTrails** — sottodomini, storia DNS, WHOIS storico (`SecurityTrailsSource`, `api.securitytrails.com/v1`, header `APIKEY`) — **a pagamento** (verificato da Giorgio il 12 dicembre 2026; senza chiave il modulo resta dormiente) | https://securitytrails.com/app/account/credentials | Sì |
 | 21 | `TRONSCAN_API_KEY` | **Tronscan** — saldo TRX, saldi e trasferimenti TRC-20 (`TronScanSource`, `apilist.tronscanapi.com/api`, header `TRON-PRO-API-KEY`) — gratis | https://tronscan.org/#/api | Sì |
 | 22 | `MAPILLARY_API_KEY` | **Mapillary** — foto a livello strada intorno a coordinate (`MapillarySource`, `graph.mapillary.com/images`, param `access_token`) — gratis | https://www.mapillary.com/dashboard/developers | Sì |
 | 23 | `HUNTER_API_KEY` | **Hunter.io** — email pubbliche di un dominio (`HunterSource`, `api.hunter.io/v2/domain-search`, header `X-API-Key`) — gratis con quota mensile piccola; verificato live il 12 dicembre 2026 fino al 401 senza chiave; senza chiave il modulo è dormiente (skipped), come SecurityTrails | https://hunter.io/api-keys | Sì |
@@ -138,7 +138,7 @@ i test usano mock; le chiamate reali richiedono rete):
 | HackerTarget reverse IP + host search | `HackerTargetSource` (`reverse_ip`, `host_search`) | `api.hackertarget.com/reverseiplookup/`, `api.hackertarget.com/hostsearch/` — gratuito, limite giornaliero per IP (quota esaurita = errore in italiano); verificato live il 12 dicembre 2026 |
 | ip-api.com | `ip_info` | `http://ip-api.com/json/{ip}` — gratuito, con limiti |
 | Shodan InternetDB | `shodan_internetdb` | `https://internetdb.shodan.io/{ip}` — gratuito, **non** richiede `SHODAN_API_KEY`; verificato live l'11 dicembre 2026 (8.8.8.8: porte 53, 443) |
-| Overpass API / OpenStreetMap | `OverpassSource.pois` | `https://overpass-api.de/api/interpreter` — gratuito, senza chiave; **dal VM di lavoro è inutilizzabile** (IP del proxy condiviso bannato / server a capacità, vedi avvertenze) — da ritestare sul dispositivo dell'utente |
+| Overpass API / OpenStreetMap | `OverpassSource.pois` | `https://overpass-api.de/api/interpreter` — gratuito, senza chiave; **dal VM di lavoro è inutilizzabile** (IP del proxy condiviso bannato / server a capacità, vedi avvertenze) — da ritestare sul dispositivo di Giorgio |
 | Copernicus Data Space (ricerca) | `CopernicusSource.search_products` | `https://catalogue.dataspace.copernicus.eu/odata/v1/Products` — gratuito, senza chiave; verificato live l'11 dicembre 2026 (Roma, gennaio 2026: 3 prodotti con cloud cover) |
 | NVD (NIST) | `nvd_by_cpe` / `nvd_by_keyword` | `services.nvd.nist.gov/rest/json/cves/2.0` — gratuito (senza chiave: rate limit più basso) |
 | VIES (validazione partita IVA UE) | `RegistrySources.vies` | `ec.europa.eu/taxation_customs/vies/rest-api/` — gratuito |
@@ -210,7 +210,7 @@ fittizie `"TEST-KEY-NON-REALE"`):
 Esecuzione: `cd ~/workspace/osintr && .venv/bin/python -m unittest discover -s tests`
 → **1151 test OK** (14 saltati con il venv del progetto, 2026-12-12, v0.5.0; +31 test in `tests/test_new_providers_v4.py` per le fonti INT: OpenSky, AIS, OpenCelliD dormiente, KEV/EPSS con verdetto +15, EDGAR, Eurostat/INE, TECHINT, 74 sottocomandi, 24/23 chiavi, allowlist).
 
-## Cosa NON è testabile contro i servizi reali (mancano le chiavi dell'utente)
+## Cosa NON è testabile contro i servizi reali (mancano le chiavi di Giorgio)
 
 Sul VM di lavoro sono configurate `COMPANIES_HOUSE_KEY`,
 `OPENSANCTIONS_API_KEY`, `GOOGLE_API_KEY`, `GROQ_API_KEY`,
@@ -221,18 +221,18 @@ Trade.gov, OpenCorporates, SecurityTrails (a pagamento), Tronscan,
 Mapillary. BscScan: endpoint V2 chainid=56 verificato live senza
 chiave il 12 dicembre 2026 (HTTP 200, "Free API access is not
 supported for this chain": BNB Chain a pagamento, non un 404); con
-la chiave gratuita di Analista l'esito atteso è lo stesso errore di
+la chiave gratuita di Giorgio l'esito atteso è lo stesso errore di
 piano, tradotto in italiano dal modulo. Verificati live senza chiave: crt.sh (sottodomini
-example.com, 10 nomi), BrasilAPI CNPJ (LOTTERIA ESEMPIO LTDA, ATIVA),
+example.com, 10 nomi), BrasilAPI CNPJ (QZX LOTTERIA LTDA, ATIVA),
 Shodan InternetDB (8.8.8.8), Copernicus ricerca prodotti (Roma,
 gennaio 2026). Non verificabili dal VM: Overpass (IP del proxy
 condiviso bannato / server a capacità), Copernicus download completo
 (serve account gratuito), Maigret/Sherlock/theHarvester live (da
 ritestare dopo l'installazione, vedi avvertenze).
-Per testarli serve che Analista inserisca le sue chiavi (env o
+Per testarli serve che Giorgio inserisca le sue chiavi (env o
 `osintr --setup` / `~/.osintr/config.json`), poi si può eseguire
 `osintr --check-keys` (una richiesta reale per chiave, senza stamparla).
-Instagram è disabilitata per scelta dell'utente (10 dicembre 2026): il
+Instagram è disabilitata per scelta di Giorgio (10 dicembre 2026): il
 modulo è spento e il sessionid non verrà fornito.
 
 ## Discrepanze / avvertenze trovate
@@ -253,7 +253,7 @@ modulo è spento e il sessionid non verrà fornito.
    come fallback successivi. Inoltre `GeminiSource` ora ritenta i
    fallimenti transitori (429/500/502/503/504, errore di rete): primo giro
    con 1 s tra i modelli, secondo giro dopo 5 s con attesa raddoppiata
-   (backoff esponenziale). Nella scansione ESEMPIO del 10 dicembre 2026
+   (backoff esponenziale). Nella scansione QZX del 10 dicembre 2026
    l'analisi era fallita in 2 scansioni su 13, sempre con 503 su tutti i
    modelli e senza retry. Il 401 ferma tutto senza retry; il messaggio
    d'errore distingue chiave non valida, sovraccarico temporaneo e
@@ -314,7 +314,7 @@ modulo è spento e il sessionid non verrà fornito.
       condiviso è bannato da overpass-api.de ("Your queries are
       permanently banned...") e il server risponde spesso 502 "at
       capacity". Il modulo è corretto (test con mock) ma va ritestato
-      sul dispositivo dell'utente, con un altro IP. I mirror pubblici
+      sul dispositivo di Giorgio, con un altro IP. I mirror pubblici
       provati (kumi.systems, private.coffee) non rispondono
       utilmente dal VM.
     - **theHarvester: `pip install theHarvester` NON funziona**: il

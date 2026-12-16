@@ -25,7 +25,9 @@ sono dichiarati in ``eventi_ignorati``.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -56,9 +58,11 @@ def _strings(value: Any) -> list[str]:
 def _parse_date(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
         return None
-    candidate = value.strip().replace("Z", "+00:00")
+    candidate = value.strip()
     try:
-        parsed = datetime.fromisoformat(candidate)
+        from ..domain.timeparse import parse_iso_datetime
+
+        parsed = parse_iso_datetime(candidate)
     except ValueError:
         return None
     if parsed.tzinfo is None:
@@ -185,7 +189,29 @@ def _scan_record(
     scanned_at = _text(report.get("scanned_at")) or _text(state.get("scanned_at"))
     if scanned_at:
         state = {**state, "scanned_at": scanned_at}
+    _raw_state_score = state.get("score")
+    if not (isinstance(_raw_state_score, (int, float))
+            and not isinstance(_raw_state_score, bool)
+            and math.isfinite(float(_raw_state_score))):
+        state = {**state, "score": None}
     verdict = _mapping(report.get("verdict"))
+    raw_score = verdict.get("score", state.get("score"))
+    score = (
+        raw_score
+        if isinstance(raw_score, (int, float))
+        and not isinstance(raw_score, bool)
+        and math.isfinite(float(raw_score))
+        else None
+    )
+    performance = _mapping(report.get("performance"))
+    coverage = _mapping(report.get("coverage"))
+    outcomes = _mapping(coverage.get("source_outcomes"))
+    mode = (
+        _text(report.get("scan_mode"))
+        or _text(performance.get("mode"))
+        or ("fast" if performance.get("fast") else "")
+        or None
+    )
     record: dict[str, Any] = {
         "target": target,
         "tipo": _text(report.get("type")) or None,
@@ -193,12 +219,26 @@ def _scan_record(
         "registrata_il": event_created_at or None,
         "percorso": path_text or None,
         "verdetto": verdict.get("verdict", state.get("verdict")),
-        "punteggio": verdict.get("score", state.get("score")),
+        "punteggio": score,
         "finding": _strings(state.get("finding_codes")),
         "sottodomini": _strings(state.get("subdomains")),
         "contatti": {
             "email": _strings(state.get("emails")),
             "telefoni": _strings(state.get("phones")),
+        },
+        "societa": _mapping(state.get("company_snapshot")).get("companies") or [],
+        "soggetti_societari": (
+            _mapping(state.get("company_snapshot")).get("people") or []
+        ),
+        "soggetti_societari_riepilogo": (
+            _mapping(state.get("company_snapshot")).get("summary") or {}
+        ),
+        "copertura": {
+            "modalita": mode,
+            "fonti_errore": sum(
+                1 for v in outcomes.values() if str(v).startswith("error")
+            ) if outcomes else None,
+            "fonti_ok": sum(1 for v in outcomes.values() if v == "ok") if outcomes else None,
         },
         "stato": state,
         "_ordine": order,
@@ -387,7 +427,35 @@ def _compare_pair(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, A
     )
     old_contacts = _mapping(old.get("contatti"))
     new_contacts = _mapping(new.get("contatti"))
+    warnings: list[str] = []
+    old_cov, new_cov = _mapping(old.get("copertura")), _mapping(new.get("copertura"))
+    if old_cov.get("modalita") and new_cov.get("modalita") and old_cov["modalita"] != new_cov["modalita"]:
+        warnings.append(
+            f"modalita' di scansione diverse ({old_cov['modalita']} -> {new_cov['modalita']}): "
+            "verdetto e assenze non sono direttamente confrontabili"
+        )
+    gone = (
+        _set_delta(_strings(old.get("finding")), _strings(new.get("finding")))["scomparsi"]
+        or _set_delta(_strings(old.get("sottodomini")), _strings(new.get("sottodomini")))["scomparsi"]
+    )
+    if gone and (new_cov.get("fonti_errore") or 0) > (old_cov.get("fonti_errore") or 0):
+        warnings.append(
+            "elementi scomparsi con piu' fonti in errore nella scansione recente: "
+            "potrebbe essere copertura ridotta, non rimozione reale"
+        )
+    old_company = _mapping(_mapping(old.get("stato")).get("company_snapshot"))
+    new_company = _mapping(_mapping(new.get("stato")).get("company_snapshot"))
+    company_people_delta = _set_delta(
+        _strings(old_company.get("people_signatures")),
+        _strings(new_company.get("people_signatures")),
+    )
+    if company_people_delta["scomparsi"]:
+        warnings.append(
+            "soggetti societari non piu' presenti nella scheda confrontata: "
+            "cessazione non provata senza verifica registro/copertura"
+        )
     return {
+        "avvertenze": warnings,
         "da": {
             "data_scansione": old.get("data_scansione"),
             "percorso": old.get("percorso"),
@@ -425,6 +493,7 @@ def _compare_pair(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, A
                 _strings(new_contacts.get("telefoni")),
             ),
         },
+        "soggetti_societari": company_people_delta,
         "cambiamenti": changes,
         "diff": diff,
     }
@@ -442,14 +511,42 @@ def compare_case_scans(case_events_or_reports: Any) -> dict[str, Any]:
     items = _normalise_items(case_events_or_reports)
     scans, missing, invalid, ignored = _collect_scans(items)
 
-    grouped: dict[str, list[dict[str, Any]]] = {}
+    # Stessa scansione registrata due volte (stesso file o stesso stato e
+    # data) non deve fingere un confronto nel tempo.
+    seen: set[str] = set()
+    unique_scans: list[dict[str, Any]] = []
+    duplicates = 0
     for scan in scans:
-        grouped.setdefault(str(scan["target"]), []).append(scan)
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                {
+                    "target": str(scan["target"]).casefold(),
+                    "path": scan.get("percorso") or "",
+                    "date": scan.get("data_scansione") or "",
+                    "state": scan.get("stato"),
+                },
+                sort_keys=True, default=str,
+            ).encode()
+        ).hexdigest()
+        if fingerprint in seen:
+            duplicates += 1
+            continue
+        seen.add(fingerprint)
+        unique_scans.append(scan)
+    scans = unique_scans
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    display: dict[str, str] = {}
+    for scan in scans:
+        key = str(scan["target"]).casefold()
+        display.setdefault(key, str(scan["target"]))
+        grouped.setdefault(key, []).append(scan)
 
     targets: list[dict[str, Any]] = []
-    for target in sorted(grouped, key=lambda t: t.lower()):
+    for key in sorted(grouped):
+        target = display[key]
         records = sorted(
-            grouped[target],
+            grouped[key],
             key=lambda r: (
                 r["_data_ordinamento"] is None,
                 r["_data_ordinamento"] or datetime.min.replace(tzinfo=timezone.utc),
@@ -470,6 +567,22 @@ def compare_case_scans(case_events_or_reports: Any) -> dict[str, Any]:
                 "data di scansione assente per almeno una scansione: "
                 "ordinamento basato su registrazione/ordine di ingresso"
             )
+        scores = [r["punteggio"] for r in records]
+        dated = [r["_data_ordinamento"] for r in records if r["_data_ordinamento"]]
+        trend = {
+            "punteggi": scores,
+            "delta_totale": (
+                _score_delta(scores[0], scores[-1]) if len(scores) >= 2 else None
+            ),
+            "cambi_verdetto": sum(
+                1 for a, b in zip(records, records[1:])
+                if a.get("verdetto") != b.get("verdetto")
+            ),
+            "giorni_prima_ultima": (
+                round((max(dated) - min(dated)).total_seconds() / 86400, 2)
+                if len(dated) >= 2 else None
+            ),
+        }
         consecutive = [
             _compare_pair(records[i], records[i + 1]) for i in range(len(records) - 1)
         ]
@@ -482,6 +595,7 @@ def compare_case_scans(case_events_or_reports: Any) -> dict[str, Any]:
                     _compare_pair(records[0], records[-1]) if len(records) >= 2 else None
                 ),
                 "coppie_consecutive": consecutive,
+                "andamento": trend,
                 "note": notes,
             }
         )
@@ -506,6 +620,7 @@ def compare_case_scans(case_events_or_reports: Any) -> dict[str, Any]:
             f"{len(scans)} scansioni utilizzabili su {len(targets)} target; "
             f"cambiamenti prima/ultima su {len(changed_targets)} target"
             + (f" ({', '.join(changed_targets)})" if changed_targets else "")
+            + (f"; {duplicates} scansioni duplicate rimosse" if duplicates else "")
             + f"; {len(missing)} file mancanti, {len(invalid)} file non validi, "
             f"{len(ignored)} eventi ignorati."
         )
@@ -515,6 +630,7 @@ def compare_case_scans(case_events_or_reports: Any) -> dict[str, Any]:
         "totale_scansioni": len(scans),
         "totale_target": len(targets),
         "target": targets,
+        "duplicati_rimossi": duplicates,
         "file_mancanti": missing,
         "file_non_validi": invalid,
         "eventi_ignorati": ignored,
@@ -530,6 +646,8 @@ def _render_pair(label: str, pair: Mapping[str, Any]) -> list[str]:
         f"  {label}: {_fmt(_mapping(pair.get('da')).get('data_scansione'))} -> "
         f"{_fmt(_mapping(pair.get('a')).get('data_scansione'))}"
     ]
+    for warning in pair.get("avvertenze") or []:
+        lines.append(f"    avvertenza: {warning}")
     if not pair.get("cambiato"):
         lines.append("    nessun cambiamento rilevato.")
         return lines
@@ -558,6 +676,14 @@ def _render_pair(label: str, pair: Mapping[str, Any]) -> list[str]:
             lines.append(f"    nuovo contatto ({label_it}): {name}")
         for name in delta_set.get("scomparsi") or []:
             lines.append(f"    contatto scomparso ({label_it}): {name}")
+    company_people = _mapping(pair.get("soggetti_societari"))
+    for name in company_people.get("nuovi") or []:
+        lines.append(f"    nuovo soggetto societario: {name}")
+    for name in company_people.get("scomparsi") or []:
+        lines.append(
+            f"    soggetto societario non piu' presente: {name} "
+            "(cessazione non provata)"
+        )
     for change in pair.get("cambiamenti") or []:
         if isinstance(change, Mapping):
             lines.append(
@@ -591,6 +717,13 @@ def render_case_compare(comparison: Mapping[str, Any]) -> str:
         for index, pair in enumerate(entry.get("coppie_consecutive") or [], start=1):
             if isinstance(pair, Mapping):
                 lines.extend(_render_pair(f"Coppia consecutiva {index}", pair))
+        trend = _mapping(entry.get("andamento"))
+        if trend.get("giorni_prima_ultima") is not None:
+            lines.append(
+                f"  andamento: {trend['giorni_prima_ultima']} giorni, "
+                f"delta punteggio {_fmt(trend.get('delta_totale'))}, "
+                f"cambi verdetto {trend.get('cambi_verdetto')}"
+            )
         for note in entry.get("note") or []:
             lines.append(f"  nota: {note}")
     for key, label in (

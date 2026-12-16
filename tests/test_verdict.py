@@ -115,7 +115,7 @@ class TestVerdictClean(unittest.TestCase):
         # soglia SOSPETTO, ma il verdetto deve essere DA VERIFICARE,
         # non PULITO con una ragione di sospetto dentro.
         report = _report(
-            target="admin@yahpo.com.br",
+            target="amministrazione@yahpo.com.br",
             ttype="email",
             modern_checks={"breaches": {"found_in_breaches": False}},
             holehe={"found_count": 1, "not_found_count": 1,
@@ -494,7 +494,7 @@ def _site_finding(code, severity, confidence, kind="fact"):
 
 def _qzxbank_site_findings():
     """I 9 site_findings sintetici della riscansione QZX del 10 dicembre 2026
-    dal dispositivo di l'utente (archivio archivio-sintetico.zip)."""
+    dal dispositivo di Giorgio (archivio archivio-sintetico.zip)."""
     return [
         _site_finding("ENT_NO_ENTITY", "high", "medium-high"),
         _site_finding("WEB_HEADERS_MISSING", "low", "high"),
@@ -522,7 +522,7 @@ def _qzxbank_synthetic_report():
             "totale_motori": 92,
         },
         otx={"in_pulse": False, "numero_pulse": 0},
-        whois={"raw": "domain: qzxbank.com.br\nowner: MARIO ESEMPIO"},
+        whois={"raw": "domain: qzxbank.com.br\nowner: MARCO SINTETICO"},
         abuseipdb={"abuse_confidence_score": 22, "total_reports": 16},
         greynoise={"classification": "unknown"},
         urlscan_search={"verdict": "sconosciuto", "total": 0, "malicious_count": 0},

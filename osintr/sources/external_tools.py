@@ -18,8 +18,14 @@ Regole oneste e di sicurezza:
   il resto e' entita'/record informativo, nessun rischio inventato;
 - target validati con regex prudenti prima di costruire il comando
   (niente shell, niente metacaratteri, niente flag injection);
-- output troncato a 2 MB, timeout con uccisione del gruppo di
-  processi, ambiente sanitizzato come per gli altri sottoprocessi.
+- output troncato a 2 MB, timeout (probe versione incluso) con
+  uccisione del gruppo di processi, cwd temporanea vuota, limiti
+  rlimit dove disponibili e ambiente senza segreti della shell;
+- rilevamento: gli attivi non vengono eseguiti neppure per il probe
+  di versione senza ``authorized_active=True``; binari cercati solo
+  in directory PATH assolute (mai cwd/relative);
+- target IP privati/locali solo per strumenti attivi autorizzati:
+  i passivi non devono diventare un canale SSRF verso la LAN.
 
 Limite dichiarato: i comandi sono costruiti dalla documentazione dei
 tool e testati offline con eseguibili finti; su una macchina senza i
@@ -30,14 +36,18 @@ possono cambiare flag/formati di output. In quel caso il risultato e'
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import math
 import os
 import re
 import shutil
 import signal
 import subprocess  # nosec B404 - esecuzione senza shell, argv validati
 import sys
+import tempfile
 import threading
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
@@ -46,8 +56,13 @@ from urllib.parse import urlparse
 try:  # ambiente sanitizzato condiviso con gli altri sottoprocessi
     from .process_runner import sanitized_subprocess_env
 except Exception:  # pragma: no cover - fallback se il modulo cambia
-    def sanitized_subprocess_env() -> dict[str, str]:
-        return dict(os.environ)
+    def sanitized_subprocess_env() -> dict[str, str]:  # pragma: no cover
+        markers = ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+        return {
+            k: v for k, v in os.environ.items()
+            if not k.upper().startswith("OSINTR_")
+            and not any(m in k.upper() for m in markers)
+        }
 
 
 ACTIVE_WARNING = (
@@ -59,6 +74,7 @@ ACTIVE_WARNING = (
 )
 
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
+MAX_TOOL_TIMEOUT_SECONDS = 3600.0
 _MAX_ENTITIES = 500
 _MAX_FINDINGS = 200
 
@@ -311,21 +327,41 @@ def _child_env(path_env: str | None) -> dict[str, str]:
     """
     env = sanitized_subprocess_env()
     if path_env is not None:
-        current = env.get("PATH", "")
-        env["PATH"] = path_env + (os.pathsep + current if current else "")
+        # Solo directory assolute: una entry relativa/vuota farebbe
+        # risolvere helper del tool dalla cwd (binari piantati).
+        entries = [
+            entry for entry in path_env.split(os.pathsep)
+            if entry and os.path.isabs(entry)
+        ]
+        current = [
+            entry for entry in env.get("PATH", "").split(os.pathsep)
+            if entry and os.path.isabs(entry)
+        ]
+        env["PATH"] = os.pathsep.join(dict.fromkeys(entries + current))
     env.setdefault("NO_COLOR", "1")
     env.setdefault("TERM", "dumb")
     return env
 
 
 def _which(spec: ToolSpec, path_env: str | None) -> str | None:
-    found = shutil.which(spec.binary, path=path_env)
-    if found:
+    # Solo directory assolute: PATH con "." o entry relative farebbe
+    # eseguire un binario piantato nella cwd con il nome del tool.
+    search = path_env if path_env is not None else os.environ.get("PATH", "")
+    absolute_entries = [
+        entry for entry in search.split(os.pathsep)
+        if entry and os.path.isabs(entry)
+    ]
+    found = shutil.which(
+        spec.binary, path=os.pathsep.join(absolute_entries) or None
+    )
+    if found and os.path.isabs(found):
         return found
     if path_env is None:
         # Fallback: eseguibile accanto all'interprete Python (venv/pipx
         # spesso non sono nel PATH della shell che lancia osintr).
-        beside = os.path.join(os.path.dirname(sys.executable), spec.binary)
+        beside = os.path.join(
+            os.path.dirname(os.path.abspath(sys.executable)), spec.binary
+        )
         for candidate in (beside, beside + ".exe"):
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
@@ -347,16 +383,43 @@ def _run_bounded(
         "returncode": None, "stdout": "", "stderr": "",
         "timed_out": False, "error": None, "truncated": False,
     }
+    if not math.isfinite(timeout) or timeout <= 0:
+        result["error"] = "timeout non valido"
+        return result
+    timeout = min(float(timeout), MAX_TOOL_TIMEOUT_SECONDS)
+
+    def _limits() -> None:  # pragma: no cover - eseguito nel figlio
+        try:
+            import resource
+
+            cpu = max(1, int(timeout) + 5)
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
+            fsize = 64 * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
+            resource.setrlimit(resource.RLIMIT_NOFILE, (512, 512))
+        except Exception:
+            pass
+
+    # cwd temporanea vuota: il tool non legge config dalla cwd utente
+    # ne' vi lascia file di output (screenshot, report, db).
+    work = tempfile.TemporaryDirectory(prefix="osintr-tool-")
     try:
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "env": _child_env(path_env),
+            "cwd": work.name,
+            "start_new_session": (os.name == "posix"),
+            "close_fds": True,
+        }
+        if os.name == "posix":
+            popen_kwargs["preexec_fn"] = _limits
         proc = subprocess.Popen(  # nosec B603 - argv validati, niente shell
-            list(argv),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=_child_env(path_env),
-            start_new_session=(os.name == "posix"),
+            list(argv), **popen_kwargs
         )
     except OSError as exc:
+        work.cleanup()
         result["error"] = f"{type(exc).__name__}: {exc}"
         return result
 
@@ -407,6 +470,7 @@ def _run_bounded(
     result["returncode"] = proc.returncode
     result["stdout"] = b"".join(buffers["stdout"]).decode("utf-8", "replace")
     result["stderr"] = b"".join(buffers["stderr"]).decode("utf-8", "replace")
+    work.cleanup()
     return result
 
 
@@ -526,18 +590,36 @@ def _detect_one(
 
 
 def detect_external_tools(
-    path_env: str | None = None, version_timeout: float = 5.0
+    path_env: str | None = None,
+    version_timeout: float = 5.0,
+    *,
+    authorized_active: bool = False,
 ) -> list[dict[str, Any]]:
     """Rileva tutti gli strumenti noti: presenza, percorso, versione.
 
     Con ``path_env`` la ricerca e' limitata a quel PATH; senza, si usa
     il PATH corrente con fallback all'eseguibile accanto a
-    ``sys.executable``. Non solleva mai eccezioni.
+    ``sys.executable``. Gli strumenti attivi NON vengono eseguiti
+    neppure per il probe di versione senza ``authorized_active=True``:
+    per loro presenza dal solo percorso, versione ``None`` con nota.
+    Non solleva mai eccezioni.
     """
-    return [
-        _detect_one(spec, path_env, version_timeout)
-        for spec in EXTERNAL_TOOL_SPECS
-    ]
+    if not math.isfinite(version_timeout) or version_timeout <= 0:
+        version_timeout = 5.0
+    version_timeout = min(float(version_timeout), 30.0)
+    detected = []
+    for spec in EXTERNAL_TOOL_SPECS:
+        if spec.category == "attivo" and not authorized_active:
+            entry = _detect_one(spec, path_env, version_timeout, probe=False)
+            if entry["present"]:
+                entry["note"] = (
+                    "strumento attivo: probe di versione non eseguito "
+                    "senza autorizzazione esplicita"
+                )
+            detected.append(entry)
+        else:
+            detected.append(_detect_one(spec, path_env, version_timeout))
+    return detected
 
 
 # ---------------------------------------------------------------------------
@@ -551,7 +633,21 @@ def _valid_domain(value: str) -> str | None:
     return None
 
 
-def _valid_url(value: str) -> str | None:
+_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".lan")
+
+
+def _host_is_local(host: str) -> bool:
+    host = host.strip().lower().rstrip(".")
+    if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return not address.is_global
+
+
+def _valid_url(value: str, *, allow_private: bool = False) -> str | None:
     url = value.strip()
     if not url or any(ch in url for ch in " \t\r\n\"'`$;|<>\\"):
         return None
@@ -569,12 +665,18 @@ def _valid_url(value: str) -> str | None:
         r"^(?:\d{1,3}\.){3}\d{1,3}$", host
     ):
         return None
+    if _host_is_local(host) and not allow_private:
+        return None
     _ = port
     return url
 
 
 def build_command(
-    spec: ToolSpec | str, target: str, target_type: str
+    spec: ToolSpec | str,
+    target: str,
+    target_type: str,
+    *,
+    allow_private: bool = False,
 ) -> tuple[list[str] | None, str | None]:
     """(comando, motivo_skip): esattamente uno dei due e' valorizzato.
 
@@ -602,11 +704,19 @@ def build_command(
         domain = _valid_domain(target)
         if domain is None:
             return None, f"dominio non valido: '{redact_text(target, 80)}'"
+        if _host_is_local(domain) and not allow_private:
+            return None, (
+                "target locale/privato: consentito solo a strumenti "
+                "attivi con autorizzazione esplicita"
+            )
         url = f"https://{domain}"
     elif target_type == "url":
-        url = _valid_url(target)
+        url = _valid_url(target, allow_private=allow_private)
         if url is None:
-            return None, f"URL non valido: '{redact_text(target, 80)}'"
+            return None, (
+                f"URL non valido o locale/privato senza autorizzazione "
+                f"attiva: '{redact_text(target, 80)}'"
+            )
         domain = (urlparse(url).hostname or "").lower()
     elif target_type == "username":
         if not _USERNAME_RE.match(target):
@@ -1188,6 +1298,9 @@ def run_external_tools(
     ``authorized_active`` risultano ``saltato_attivo`` e il binario non
     viene invocato in alcun modo. Mai eccezioni verso il chiamante.
     """
+    if not math.isfinite(timeout) or timeout <= 0:
+        timeout = 120.0
+    timeout = min(float(timeout), MAX_TOOL_TIMEOUT_SECONDS)
     if isinstance(tools, str):
         requested = [tools]
     else:
@@ -1210,7 +1323,7 @@ def run_external_tools(
         entry = _run_one(
             key, target, target_type,
             authorized_active=bool(authorized_active),
-            timeout=float(timeout),
+            timeout=timeout,
             path_env=path_env,
         )
         section["tools"].append(entry)
@@ -1264,7 +1377,10 @@ def _run_one(
         entry["note"] = ACTIVE_WARNING
         return entry
 
-    command, skip_reason = build_command(spec, target, target_type)
+    command, skip_reason = build_command(
+        spec, target, target_type,
+        allow_private=bool(authorized_active and spec.category == "attivo"),
+    )
     if command is None:
         entry["status"] = "non_applicabile"
         entry["path"] = _which(spec, path_env)
@@ -1273,8 +1389,9 @@ def _run_one(
         return entry
     entry["command_redacted"] = redact_text(" ".join(command), 600)
 
+    started = time.monotonic()
     detected = _detect_one(
-        spec, path_env, version_timeout=min(5.0, max(0.5, timeout))
+        spec, path_env, version_timeout=min(5.0, max(0.05, timeout))
     )
     entry["path"] = detected["path"]
     entry["version"] = detected["version"]
@@ -1287,7 +1404,16 @@ def _run_one(
         return entry
 
     argv = [detected["path"]] + command[1:]
-    outcome = _run_bounded(argv, timeout=timeout, path_env=path_env)
+    # Il timeout copre probe versione + esecuzione, non solo l'ultima.
+    remaining = timeout - (time.monotonic() - started)
+    if remaining <= 0:
+        entry["status"] = "timeout"
+        entry["summary"] = (
+            f"{spec.label}: timeout dopo {timeout:g} s gia' nel probe "
+            "di versione, strumento non eseguito."
+        )
+        return entry
+    outcome = _run_bounded(argv, timeout=remaining, path_env=path_env)
     parsed = parse_external_output(key, outcome["stdout"], target)
     entry["entities"] = parsed["entities"]
     entry["findings"] = parsed["findings"]

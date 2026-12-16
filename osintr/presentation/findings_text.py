@@ -221,13 +221,15 @@ TEXT: dict[str, dict[str, tuple[str, str]]] = {
     "ENT_SANCTION_MATCH": {
         "it": (
             "Possibile corrispondenza in liste sanzioni/PEP",
-            "OpenSanctions ha restituito {count} possibili corrispondenze per '{name}' (punteggio massimo "
-            "{score}). Da verificare manualmente: i falsi positivi sono frequenti.",
+            "OpenSanctions ha restituito {count} candidati per '{name}' "
+            "(classificazione {classification}, categoria {category}, {watchlist_points} punti). "
+            "Identita' non attribuita: verificare lista ufficiale e riscontri.",
         ),
         "en": (
             "Possible sanctions/PEP match",
-            "OpenSanctions returned {count} possible match(es) for '{name}' (top score {score}). Verify "
-            "manually: false positives are common.",
+            "OpenSanctions returned {count} candidate(s) for '{name}' "
+            "(classification {classification}, category {category}, {watchlist_points} points). "
+            "Identity not asserted: verify the official list and corroborators.",
         ),
     },
     "ENT_RECENT_INCORP": {
@@ -426,13 +428,15 @@ TEXT: dict[str, dict[str, tuple[str, str]]] = {
     "INF_SANCTIONS_NAME": {
         "it": (
             "Possibile corrispondenza nelle liste di sanzioni",
-            "Il nome {name} ha {count} corrispondenze nella Consolidated Screening List ({sources}). Una corrispondenza per nome "
-            "può essere un falso positivo: verificare i dettagli prima di trarre conclusioni.",
+            "Il nome {name} ha {count} candidati nella Consolidated Screening List ({sources}), "
+            "classificazione {classification}, categoria {category}, {watchlist_points} punti. "
+            "Identita' non attribuita: verificare lista ufficiale e riscontri.",
         ),
         "en": (
             "Possible match in sanctions lists",
-            "The name {name} has {count} matches in the Consolidated Screening List ({sources}). A name match may be a "
-            "false positive: check the details before drawing conclusions.",
+            "The name {name} has {count} candidates in the Consolidated Screening List ({sources}), "
+            "classification {classification}, category {category}, {watchlist_points} points. "
+            "Identity not asserted: verify the official list and corroborators.",
         ),
     },
     "DOM_YOUNG": {
@@ -630,15 +634,54 @@ TEXT: dict[str, dict[str, tuple[str, str]]] = {
             "to be confirmed manually, not a verdict; no single IOC attributes on its own.",
         ),
     },
+    "REGISTRY_PIVOT_LINK": {
+        "it": (
+            "Collegamento con dati di registro già raccolti",
+            "Il {type} {value} compare nei dati di registro già raccolti per: {linked_targets}.",
+        ),
+        "en": (
+            "Link to previously collected registry data",
+            "The {type} {value} appears in registry data already collected for: {linked_targets}.",
+        ),
+    },
+    "REGISTRY_PIVOT_DOMAIN_LINK": {
+        "it": (
+            "Dominio già presente in report precedenti",
+            "Il dominio {domain} compare in report precedenti: {linked_targets}.",
+        ),
+        "en": (
+            "Domain already present in earlier reports",
+            "Domain {domain} appears in earlier reports: {linked_targets}.",
+        ),
+    },
+    "SRC_WEB_SEARCH_EVIDENCE": {
+        "it": (
+            "Evidenza da ricerca web",
+            "La fonte ha restituito dati utilizzabili per {target}; la presenza non prova da sola l'identità.",
+        ),
+        "en": (
+            "Web-search evidence",
+            "The source returned usable data for {target}; presence alone does not prove identity.",
+        ),
+    },
 }
 
 
 def render_finding(f: Finding, lang: str = "it") -> tuple[str, str]:
     """Ritorna (titolo, dettaglio) nella lingua richiesta."""
+    from .i18n import normalize_lang
+
+    lang = normalize_lang(lang)
     if f.code == "MANUAL" or f.code not in TEXT:
         return f.title or f.code, f.detail
     title, detail = TEXT[f.code].get(lang, TEXT[f.code]["it"])
-    text = detail.format_map(_Safe(f.params))
+    params = {
+        key: ", ".join(str(item) for item in value)
+        if isinstance(value, (list, tuple, set))
+        else value
+        for key, value in dict(f.params or {}).items()
+    }
+    text = detail.format_map(_Safe(params))
     if lang == "it" and f.code.startswith("ECO_"):
         for en, it in (
             (" daily", " al giorno"),

@@ -258,14 +258,14 @@ PL_PAYLOAD = {
 
 class TestCatalogAndIdentifiers(unittest.TestCase):
     def test_catalogo_dichiarato(self):
-        self.assertEqual(supported_countries(), ("FR", "NO", "FI", "CZ", "PL", "CH"))
+        self.assertEqual(supported_countries(), ("FR", "NO", "FI", "CZ", "PL", "EE", "CH"))
         catalog = list_country_registries()
-        self.assertEqual(len(catalog), 6)
+        self.assertEqual(len(catalog), 7)
         for item in catalog:
             self.assertTrue(item["url_api"].startswith("https://"))
             self.assertTrue(item["url_regolatore"].startswith("https://"))
             self.assertTrue(item["limitazioni"])
-            self.assertEqual(item["verificato_live_il"], "2026-12-14")
+            self.assertIn(item["verificato_live_il"], ("2026-12-14", "2026-12-15"))
         self.assertFalse(COUNTRY_REGISTRIES["FR"].requires_credentials)
         self.assertTrue(COUNTRY_REGISTRIES["CH"].requires_credentials)
         self.assertFalse(COUNTRY_REGISTRIES["PL"].name_search)

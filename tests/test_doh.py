@@ -3,7 +3,7 @@
 Contesto: il resolver DNS di sistema di questa macchina risolve ogni host
 in indirizzi CGNAT 198.18.x.x (proxy di egresso). Quegli IP non sono gli
 indirizzi reali dei servizi: trattarli come reali ha prodotto un'analisi
-AI falsa su banca-esempio.com.br ("25 domini su IP sequenziali"). I test qui
+AI falsa su qzxbank.com.br ("25 domini su IP sequenziali"). I test qui
 verificano, senza rete reale salvo i test live esplicitamente attivati:
 
 - gli IP CGNAT (198.18.0.0/15) e gli IP non globali sono "non verificabili":
@@ -15,7 +15,7 @@ verificano, senza rete reale salvo i test live esplicitamente attivati:
   www.virustotal.com, OTX, DoH, backend S3 OFAC).
 
 Test live (solo con ``OSINTR_LIVE_TESTS=1`` e proxy di egresso attivo):
-DoH live su banca-esempio.com.br (IP reale atteso 93.184.216.34, mai
+DoH live su qzxbank.com.br (IP reale atteso 93.184.216.34, mai
 198.18.x.x), VirusTotal e OTX live via scanner con le chiavi in config
 (lette da ``Config``, mai stampate), download OFAC live via proxy.
 Esecuzione live: ``OSINTR_LIVE_TESTS=1 OSINTR_HTTP_PROXY=http://hatch-egress-proxy:3128 python3 -m unittest tests.test_doh -v``
@@ -49,12 +49,12 @@ from osintr.testing.fakes import FakeHttp
 LIVE = os.environ.get("OSINTR_LIVE_TESTS") == "1"
 PROXY_URL = "http://127.0.0.1:8080"
 
-REAL_IP = "93.184.216.34"  # banca-esempio.com.br reale (Wix), verificato 10 dic 2026
+REAL_IP = "93.184.216.34"  # qzxbank.com.br reale (Wix), verificato 10 dic 2026
 CGNAT_IP = "198.18.98.252"  # IP del proxy, restituito dal DNS di sistema
 CGNAT_IP2 = "198.19.0.7"
 
-GOOGLE_DOH_URL = "https://dns.google/resolve?name=banca-esempio.com.br&type=1"
-CLOUDFLARE_DOH_URL = "https://cloudflare-dns.com/dns-query?name=banca-esempio.com.br&type=1"
+GOOGLE_DOH_URL = "https://dns.google/resolve?name=qzxbank.com.br&type=1"
+CLOUDFLARE_DOH_URL = "https://cloudflare-dns.com/dns-query?name=qzxbank.com.br&type=1"
 
 
 def _doh_payload(*ips: str, status: int = 0) -> dict:
@@ -63,9 +63,9 @@ def _doh_payload(*ips: str, status: int = 0) -> dict:
         "TC": False,
         "RD": True,
         "RA": True,
-        "Question": [{"name": "banca-esempio.com.br", "type": 1}],
+        "Question": [{"name": "qzxbank.com.br", "type": 1}],
         "Answer": [
-            {"name": "banca-esempio.com.br", "type": 1, "TTL": 300, "data": ip}
+            {"name": "qzxbank.com.br", "type": 1, "TTL": 300, "data": ip}
             for ip in ips
         ],
     }
@@ -140,7 +140,7 @@ class TestResolvePublic(unittest.TestCase):
             "osintr.sources.http_client.socket.getaddrinfo",
             return_value=self._answers(CGNAT_IP, REAL_IP),
         ):
-            found = _resolve_public("banca-esempio.com.br", 443)
+            found = _resolve_public("qzxbank.com.br", 443)
         self.assertEqual(found, [(socket.AF_INET, REAL_IP)])
 
     def test_solo_cgnat_errore_non_verificabile(self):
@@ -149,10 +149,10 @@ class TestResolvePublic(unittest.TestCase):
             return_value=self._answers(CGNAT_IP, CGNAT_IP2),
         ):
             with self.assertRaises(UnverifiableDnsError) as ctx:
-                _resolve_public("banca-esempio.com.br", 443)
+                _resolve_public("qzxbank.com.br", 443)
         err = ctx.exception
         self.assertTrue(err.cgnat)
-        self.assertEqual(err.host, "banca-esempio.com.br")
+        self.assertEqual(err.host, "qzxbank.com.br")
         self.assertIn("CGNAT", str(err))
         self.assertIn("non verificabili", str(err))
         self.assertIn("198.18.98.252", str(err))
@@ -179,7 +179,7 @@ class TestDohMock(unittest.TestCase):
     def test_restituisce_ip_reale_e_scarta_cgnat(self):
         http = FakeHttp()
         http.add(GOOGLE_DOH_URL, _doh_payload(REAL_IP, CGNAT_IP))
-        result = resolve_doh("banca-esempio.com.br", "A", http)
+        result = resolve_doh("qzxbank.com.br", "A", http)
         self.assertTrue(result.ok)
         self.assertEqual(result.addresses, [REAL_IP])
         self.assertEqual(result.non_verificabili, [CGNAT_IP])
@@ -189,7 +189,7 @@ class TestDohMock(unittest.TestCase):
     def test_solo_cgnat_errore_non_verificabile(self):
         http = FakeHttp()
         http.add(GOOGLE_DOH_URL, _doh_payload(CGNAT_IP, CGNAT_IP2))
-        result = resolve_doh("banca-esempio.com.br", "A", http)
+        result = resolve_doh("qzxbank.com.br", "A", http)
         self.assertFalse(result.ok)
         self.assertEqual(result.addresses, [])
         self.assertEqual(result.non_verificabili, [CGNAT_IP, CGNAT_IP2])
@@ -201,7 +201,7 @@ class TestDohMock(unittest.TestCase):
         # Google irraggiungibile (nessuna rotta -> FakeHttp risponde 404):
         # la risoluzione passa a Cloudflare e riesce.
         http.add(CLOUDFLARE_DOH_URL, _doh_payload(REAL_IP))
-        result = resolve_doh("banca-esempio.com.br", "A", http)
+        result = resolve_doh("qzxbank.com.br", "A", http)
         self.assertTrue(result.ok)
         self.assertEqual(result.addresses, [REAL_IP])
         self.assertEqual(result.provider, "Cloudflare")
@@ -209,10 +209,10 @@ class TestDohMock(unittest.TestCase):
     def test_provider_forzato(self):
         http = FakeHttp()
         http.add(CLOUDFLARE_DOH_URL, _doh_payload(REAL_IP))
-        result = resolve_doh("banca-esempio.com.br", "A", http, provider="Cloudflare")
+        result = resolve_doh("qzxbank.com.br", "A", http, provider="Cloudflare")
         self.assertTrue(result.ok)
         self.assertEqual(result.provider, "Cloudflare")
-        result_bad = resolve_doh("banca-esempio.com.br", "A", http, provider="Inesistente")
+        result_bad = resolve_doh("qzxbank.com.br", "A", http, provider="Inesistente")
         self.assertFalse(result_bad.ok)
         self.assertIn("sconosciuto", result_bad.error)
 
@@ -237,7 +237,7 @@ class TestDohMock(unittest.TestCase):
 
     def test_tipo_record_non_supportato(self):
         http = FakeHttp()
-        result = resolve_doh("banca-esempio.com.br", "SRV", http)
+        result = resolve_doh("qzxbank.com.br", "SRV", http)
         self.assertFalse(result.ok)
         self.assertIn("non supportato", result.error)
         self.assertEqual(http.calls, [])
@@ -246,7 +246,7 @@ class TestDohMock(unittest.TestCase):
         http = FakeHttp()
         http.add(GOOGLE_DOH_URL, b"non-json", status=200)
         http.add(CLOUDFLARE_DOH_URL, b"non-json", status=200)
-        result = resolve_doh("banca-esempio.com.br", "A", http)
+        result = resolve_doh("qzxbank.com.br", "A", http)
         self.assertFalse(result.ok)
         self.assertIn("non valida", result.error)
 
@@ -260,14 +260,14 @@ class TestDohMock(unittest.TestCase):
             def get(self, url, headers=None, params=None):
                 return resp
 
-        result = resolve_doh("banca-esempio.com.br", "A", _TimeoutHttp())
+        result = resolve_doh("qzxbank.com.br", "A", _TimeoutHttp())
         self.assertFalse(result.ok)
         self.assertIn("non è raggiungibile", result.error)
 
     def test_doh_lookup_dict(self):
         http = FakeHttp()
         http.add(GOOGLE_DOH_URL, _doh_payload(REAL_IP, CGNAT_IP))
-        out = doh_lookup("banca-esempio.com.br", http)
+        out = doh_lookup("qzxbank.com.br", http)
         self.assertEqual(out["status"], "ok")
         self.assertEqual(out["indirizzi"], [REAL_IP])
         self.assertEqual(out["indirizzi_non_verificabili"], [CGNAT_IP])
@@ -278,7 +278,7 @@ class TestDohMock(unittest.TestCase):
     def test_resolve_domain_scorciatoia(self):
         http = FakeHttp()
         http.add(GOOGLE_DOH_URL, _doh_payload(REAL_IP))
-        result = resolve_domain("banca-esempio.com.br", http)
+        result = resolve_domain("qzxbank.com.br", http)
         self.assertTrue(result.ok)
         self.assertEqual(result.addresses, [REAL_IP])
         self.assertIsInstance(result, DohResult)
@@ -475,7 +475,7 @@ class TestHttpClientDohFallback(unittest.TestCase):
             "osintr.sources.http_client.socket.getaddrinfo",
             side_effect=fake_getaddrinfo,
         ):
-            resp = client.get("https://banca-esempio.com.br/")
+            resp = client.get("https://qzxbank.com.br/")
         self.assertEqual(resp.status, 200)
         # Un hop DoH via proxy + la connessione diretta all'IP reale.
         self.assertEqual(len(_FakeProxyConnection.created), 1)
@@ -484,7 +484,7 @@ class TestHttpClientDohFallback(unittest.TestCase):
         )
         self.assertEqual(len(_FakePinnedConnection.created), 1)
         pinned = _FakePinnedConnection.created[0]
-        self.assertEqual(pinned.host, "banca-esempio.com.br")
+        self.assertEqual(pinned.host, "qzxbank.com.br")
         self.assertEqual(pinned.ip, REAL_IP)  # mai l'IP CGNAT
 
     def test_senza_proxy_e_doh_irraggiungibile_errore_non_ip_falso(self):
@@ -503,7 +503,7 @@ class TestHttpClientDohFallback(unittest.TestCase):
             "osintr.sources.http_client.socket.getaddrinfo",
             return_value=cgnat_answers,
         ):
-            resp = client.get("https://banca-esempio.com.br/")
+            resp = client.get("https://qzxbank.com.br/")
         self.assertEqual(resp.status, 0)
         self.assertIn("CGNAT", resp.error_detail)
         self.assertEqual(_FakePinnedConnection.created, [])  # nessuna connessione all'IP falso
@@ -516,11 +516,11 @@ class TestHttpClientDohFallback(unittest.TestCase):
 
 @unittest.skipUnless(LIVE, "test live: serve OSINTR_LIVE_TESTS=1")
 class TestLiveDoh(unittest.TestCase):
-    def test_banca_esempio_ip_reale_non_cgnat(self):
+    def test_qzxbank_ip_reale_non_cgnat(self):
         from osintr.sources.http_client import HttpClientAdapter as _Adapter
 
         http = _Adapter(timeout=25, retries=1, delay=0)
-        result = resolve_doh("banca-esempio.com.br", "A", http)
+        result = resolve_doh("qzxbank.com.br", "A", http)
         self.assertTrue(result.ok, f"DoH fallita: {result.error}")
         self.assertIn(REAL_IP, result.addresses)
         for ip in result.addresses:
@@ -529,7 +529,7 @@ class TestLiveDoh(unittest.TestCase):
         self.assertEqual(result.provider, "Google")
 
     def test_http_client_fallback_doh_live(self):
-        # Il DNS di sistema risolve banca-esempio in CGNAT: il client deve
+        # Il DNS di sistema risolve qzxbank in CGNAT: il client deve
         # superare il blocco con il fallback DoH e arrivare alla
         # connessione verso l'IP reale. Su QUESTO VM il fetch diretto non
         # puo' comunque riuscire: l'egress reindirizza ogni TCP verso
@@ -539,15 +539,15 @@ class TestLiveDoh(unittest.TestCase):
         # WRONG_VERSION_NUMBER. Quello che si verifica qui e' che il
         # blocco NON e' piu' il DNS CGNAT / la guardia anti-SSRF, ma
         # l'intercettazione di rete: la risoluzione DoH all'IP reale
-        # funziona (vedi test_banca_esempio_ip_reale_non_cgnat).
+        # funziona (vedi test_qzxbank_ip_reale_non_cgnat).
         from osintr.sources.http_client import HttpClientAdapter as _Adapter
 
         http = _Adapter(timeout=25, retries=0, delay=0)
-        resp = http.get("https://banca-esempio.com.br/", headers={"Accept": "text/html"})
+        resp = http.get("https://qzxbank.com.br/", headers={"Accept": "text/html"})
         self.assertEqual(resp.status, 0)
         self.assertNotIn("CGNAT", resp.error_detail)
         self.assertNotIn("destinazione non consentita", resp.error_detail)
-        self.assertNotIn("DNS di banca-esempio.com.br", resp.error_detail)
+        self.assertNotIn("DNS di qzxbank.com.br", resp.error_detail)
         self.assertIn("SSLError", resp.error_detail)
 
 
@@ -571,7 +571,7 @@ class TestLiveScannerProviders(unittest.TestCase):
 
         key = self._key("VIRUSTOTAL_API_KEY")
         out = virustotal_lookup(
-            "banca-esempio.com.br", key, self._http(), min_interval_seconds=0.0
+            "qzxbank.com.br", key, self._http(), min_interval_seconds=0.0
         )
         self.assertEqual(
             out["status"], "ok", f"VirusTotal non ok: {out.get('error')}"
@@ -584,7 +584,7 @@ class TestLiveScannerProviders(unittest.TestCase):
         from osintr.sources.otx import otx_lookup
 
         key = self._key("OTX_API_KEY")
-        out = otx_lookup("banca-esempio.com.br", key, self._http())
+        out = otx_lookup("qzxbank.com.br", key, self._http())
         self.assertEqual(out["status"], "ok", f"OTX non ok: {out.get('error')}")
         self.assertIn("numero_pulse", out)
         self.assertIsInstance(out.get("dns_passivo"), list)
@@ -592,10 +592,10 @@ class TestLiveScannerProviders(unittest.TestCase):
     def test_urlscan_search_dati_reali(self):
         from osintr.sources.urlscan import urlscan_search
 
-        res = urlscan_search(self._http(), "banca-esempio.com.br")
+        res = urlscan_search(self._http(), "qzxbank.com.br")
         self.assertTrue(res.ok, f"urlscan fallita: {res.status.error}")
         assert res.data is not None
-        self.assertEqual(res.data["domain"], "banca-esempio.com.br")
+        self.assertEqual(res.data["domain"], "qzxbank.com.br")
         self.assertIn("total", res.data)
 
     def test_ofac_download_via_proxy(self):

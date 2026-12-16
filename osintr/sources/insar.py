@@ -217,7 +217,7 @@ def parse_egms_csv(
                 if rmse_col:
                     point["rmse_serie_mm"] = _float(row.get(rmse_col))
                 points.append((dist, point, row))
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
         return error_result(
             SOURCE_ID, f"impossibile leggere il CSV EGMS: {exc}"
         )

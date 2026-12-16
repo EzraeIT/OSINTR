@@ -26,6 +26,7 @@ import os
 import shutil
 import socket
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Mapping, TextIO
 
@@ -212,13 +213,19 @@ def tool_available(key: str) -> bool:
         return shutil.which("whois") is not None
     if key in ("holehe", "socialscan", "maigret", "sherlock", "theHarvester"):
         module = {"sherlock": "sherlock_project"}.get(key, key)
-        if importlib.util.find_spec(module) is not None:
-            return True
+        try:
+            if importlib.util.find_spec(module) is not None:
+                return True
+        except (ImportError, ValueError):
+            pass
         if shutil.which(key) is not None:
             return True
         candidate = os.path.join(os.path.dirname(sys.executable), key)
         return os.path.isfile(candidate) and os.access(candidate, os.X_OK)
-    return importlib.util.find_spec(key) is not None
+    try:
+        return importlib.util.find_spec(key) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def _check_external_tools(
@@ -374,8 +381,12 @@ def _check_keys(runtime: Runtime) -> Check:
 
 def _check_network(probe: Callable[[str], bool] | None) -> Check:
     probe_fn = probe if probe is not None else default_probe
-    reachable = [host for host in NETWORK_HOSTS if probe_fn(host)]
-    unreachable = [host for host in NETWORK_HOSTS if host not in reachable]
+    # Parallelo limitato: sequenziale, 28 host x 3s = silenzio fino a 84s
+    # su iPhone. Ordine risultati preservato.
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="doctor") as pool:
+        outcomes = list(pool.map(lambda h: bool(probe_fn(h)), NETWORK_HOSTS))
+    reachable = [h for h, ok in zip(NETWORK_HOSTS, outcomes) if ok]
+    unreachable = [h for h, ok in zip(NETWORK_HOSTS, outcomes) if not ok]
     if not reachable:
         return Check(
             nome="Rete e provider",
@@ -415,7 +426,17 @@ def _check_network(probe: Callable[[str], bool] | None) -> Check:
 
 
 def _check_ai_models(runtime: Runtime) -> Check:
-    chain = runtime.ai_sources()
+    try:
+        chain = runtime.ai_sources()
+    except Exception:
+        chain = None
+    if chain is None or not hasattr(chain, "providers"):
+        return Check(
+            nome="Modelli AI",
+            esito="AVVISO",
+            dettaglio="Catena AI non disponibile in questo ambiente: sintesi AI saltata, scansioni deterministiche attive.",
+            rimedio="Controlla chiavi AI con: osintr --setup",
+        )
     sources = dict(chain.providers)
     configured: list[str] = []
     without_models: list[str] = []
@@ -462,6 +483,21 @@ def _check_ai_models(runtime: Runtime) -> Check:
     )
 
 
+def _output_problem(output_dir: str) -> str:
+    path = os.path.abspath(output_dir)
+    if os.path.exists(path) and not os.path.isdir(path):
+        return f"La cartella dei report ({output_dir}) esiste ma non e' una cartella: i report non potranno essere salvati."
+    ancestor = path
+    while not os.path.exists(ancestor):
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            break
+        ancestor = parent
+    if not os.path.isdir(ancestor) or not os.access(ancestor, os.W_OK | os.X_OK):
+        return f"La cartella dei report ({output_dir}) non e' creabile/scrivibile da qui."
+    return ""
+
+
 def _check_disk(output_dir: str, disk_free_bytes: int | None) -> Check:
     if disk_free_bytes is not None:
         free = disk_free_bytes
@@ -473,6 +509,14 @@ def _check_disk(output_dir: str, disk_free_bytes: int | None) -> Check:
                 break
             path = parent
         free = shutil.disk_usage(path).free
+    problem = _output_problem(output_dir)
+    if problem:
+        return Check(
+            nome="Spazio disco",
+            esito="ERRORE",
+            dettaglio=problem,
+            rimedio="Scegli una cartella scrivibile con --output, oppure correggi permessi/percorso.",
+        )
     if free < MIN_DISK_BYTES:
         return Check(
             nome="Spazio disco",
@@ -557,7 +601,11 @@ def _check_cache(runtime: Runtime) -> Check:
 
     path = default_cache_path()
     stats = runtime.cache_stats() if hasattr(runtime, "cache_stats") else None
-    if isinstance(getattr(runtime, "http", None), CachedHttpClient) and stats:
+    if (
+        isinstance(getattr(runtime, "http", None), CachedHttpClient)
+        and isinstance(stats, Mapping)
+        and {"voci_in_cache", "modalita", "hit", "miss"} <= set(stats)
+    ):
         return Check(
             nome="Cache locale",
             esito="OK",

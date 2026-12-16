@@ -10,9 +10,12 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import math
 import os
+import re
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -20,6 +23,7 @@ from typing import Mapping, cast
 
 
 from ..providers.errors import translate_provider_error
+from .provider_health import ProviderHealthTracker, parse_retry_after
 
 
 class HttpSecurityError(ValueError):
@@ -375,6 +379,26 @@ def _follow_redirect(
     return next_url, method, data
 
 
+_SENSITIVE_REQUEST_HEADERS = frozenset({
+    "authorization", "proxy-authorization", "cookie", "x-api-key",
+    "api-key", "apikey", "x-goog-api-key", "x-key", "x-auth-token",
+    "auth-token", "access-token", "x-access-token", "x-session-token",
+})
+
+
+def _headers_for_redirect(headers, current_url, next_url):
+    """Non inoltrare credenziali a origine diversa o in downgrade.
+
+    Un redirect same-origin conserva gli header (alcune API lo richiedono);
+    cambio scheme/host/porta rimuove Authorization, cookie e chiavi API.
+    """
+    current, current_host, current_port = _url_parts(current_url)
+    nxt, next_host, next_port = _url_parts(next_url)
+    if (current.scheme, current_host, current_port) == (nxt.scheme, next_host, next_port):
+        return dict(headers)
+    return {k: v for k, v in headers.items() if str(k).lower() not in _SENSITIVE_REQUEST_HEADERS}
+
+
 @dataclass
 class HttpResponse:
     url: str
@@ -404,6 +428,16 @@ class HttpResponse:
 
 def _public_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     ip = ipaddress.ip_address(value)
+    embedded = None
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = ip.ipv4_mapped or ip.sixtofour
+        if embedded is None and ip in ipaddress.ip_network("64:ff9b::/96"):
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if embedded is None and ip.teredo is not None:
+            embedded = ip.teredo[1]
+    if embedded is not None and embedded != ip:
+        # NAT64/6to4/Teredo/mapped non devono nascondere un IPv4 privato.
+        _public_ip(str(embedded))
     if is_cgnat_ip(ip):
         # Messaggio specifico: un IP CGNAT non e' l'indirizzo reale del
         # servizio ma quello del proxy/DNS locale, e non va mai analizzato
@@ -453,6 +487,11 @@ def _url_parts(url: str) -> tuple[urllib.parse.SplitResult, str, int]:
             ipaddress.ip_address(raw_host)
             host = raw_host.lower().rstrip(".")
         except ValueError:
+            candidate = raw_host.lower().rstrip(".")
+            # getaddrinfo accetta 2130706433, 0x7f000001, 0177.0.0.1, 127.1:
+            # forme numeriche non canoniche ambigue per Host/TLS, rifiutate.
+            if re.fullmatch(r"(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+))*", candidate):
+                raise HttpSecurityError("host IP numerico non canonico non consentito")
             host = raw_host.encode("idna").decode("ascii").lower().rstrip(".")
         port = parsed.port or (443 if scheme == "https" else 80)
     except HttpSecurityError:
@@ -550,12 +589,16 @@ class HttpClientAdapter:
         retries: int = 1,
         max_redirects: int = 5,
         retry_delay: float = 1.0,
+        max_cooldown_wait: float = 5.0,
         proxy: str | None = None,
         environ: Mapping[str, str] | None = None,
     ) -> None:
+        numeric = (timeout, delay, retry_delay, max_cooldown_wait)
+        if any(not math.isfinite(float(v)) for v in numeric):
+            raise ValueError("parametri HTTP non validi")
         if timeout <= 0 or max_bytes < 1 or delay < 0 or retries < 0:
             raise ValueError("parametri HTTP non validi")
-        if max_redirects < 0 or retry_delay < 0:
+        if max_redirects < 0 or retry_delay < 0 or max_cooldown_wait < 0:
             raise ValueError("parametri HTTP non validi")
         self.timeout = timeout
         self.max_bytes = max_bytes
@@ -563,10 +606,18 @@ class HttpClientAdapter:
         self.retries = retries
         self.max_redirects = max_redirects
         self.retry_delay = retry_delay
+        self.max_cooldown_wait = max_cooldown_wait
+        self._health = ProviderHealthTracker()
         self._last: dict[str, float] = {}
-        # Guardia anti-ricorsione del fallback DoH: durante una risoluzione
-        # via DNS-over-HTTPS non si ritenta un secondo fallback DoH.
-        self._doh_fallback_active = False
+        self._throttle_lock = threading.Lock()
+        self._dns_cache: dict[tuple[str, int], tuple[float, list[tuple[int, str]]]] = {}
+        self._dns_lock = threading.Lock()
+        self._ssl_context: ssl.SSLContext | None = None
+        self._ssl_lock = threading.Lock()
+        self._dns_flights: dict[tuple[str, int], list] = {}
+        # Guardia anti-ricorsione del fallback DoH: per-thread, cosi'
+        # un thread in fallback non blocca/sblocca gli altri.
+        self._doh_local = threading.local()
         # Opt-in proxy: spento di default. Se attivo, viene usato solo per
         # gli host di PROXY_ALLOWLIST (vedi commento sopra la allowlist).
         self.proxy_url = _resolve_proxy_url(proxy, environ)
@@ -583,6 +634,59 @@ class HttpClientAdapter:
     def _proxy_enabled_for(self, host: str) -> bool:
         """True solo con opt-in attivo E host nella allowlist chiusa."""
         return self.proxy_enabled and is_proxy_allowed_host(host)
+
+    def _tls_context(self) -> ssl.SSLContext:
+        if self._ssl_context is None:
+            with self._ssl_lock:
+                if self._ssl_context is None:
+                    self._ssl_context = ssl.create_default_context()
+        return self._ssl_context
+
+    def _resolve_cached(self, host: str, port: int) -> list[tuple[int, str]]:
+        """Cache DNS breve: stessi IP validati, meno resolver ripetuti.
+
+        TTL 60s; ogni IP viene rivalidato dal chiamante prima della
+        connessione, quindi la cache non aggira la guardia SSRF.
+        """
+        key = (host, port)
+        # Singleflight per host/porta: una sola risoluzione in corso,
+        # gli altri thread aspettano e riusano la cache validata.
+        with self._dns_lock:
+            entry = self._dns_flights.get(key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._dns_flights[key] = entry
+            entry[1] += 1
+            flight = entry[0]
+        try:
+            with flight:
+                now = time.monotonic()
+                with self._dns_lock:
+                    cached = self._dns_cache.get(key)
+                    if cached and now - cached[0] < 60:
+                        return list(cached[1])
+                addresses = _resolve_public(host, port)
+                with self._dns_lock:
+                    if len(self._dns_cache) >= 512:
+                        expired = [
+                            k for k, (ts, _) in self._dns_cache.items()
+                            if now - ts >= 60
+                        ]
+                        for k in expired:
+                            self._dns_cache.pop(k, None)
+                        while len(self._dns_cache) >= 512:
+                            oldest = min(
+                                self._dns_cache,
+                                key=lambda k: self._dns_cache[k][0],
+                            )
+                            self._dns_cache.pop(oldest, None)
+                    self._dns_cache[key] = (time.monotonic(), list(addresses))
+                return list(addresses)
+        finally:
+            with self._dns_lock:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    self._dns_flights.pop(key, None)
 
     def _resolve_via_doh(
         self,
@@ -602,9 +706,9 @@ class HttpClientAdapter:
         """
         from .doh import resolve_doh
 
-        if self._doh_fallback_active:
+        if getattr(self._doh_local, "active", False):
             raise original
-        self._doh_fallback_active = True
+        self._doh_local.active = True
         try:
             found: list[tuple[int, str]] = []
             last_error = ""
@@ -634,7 +738,7 @@ class HttpClientAdapter:
                 + (f": {last_error}" if last_error else ".")
             )
         finally:
-            self._doh_fallback_active = False
+            self._doh_local.active = False
 
     def _read_response(
         self, connection: http.client.HTTPConnection
@@ -674,7 +778,7 @@ class HttpClientAdapter:
                 self._proxy_host,
                 self._proxy_port,
                 timeout=self.timeout,
-                context=ssl.create_default_context(),
+                context=self._tls_context(),
             )
             # CONNECT verso l'host di destinazione, poi TLS con SNI
             # dell'host di destinazione (meccanismo standard di http.client).
@@ -695,10 +799,25 @@ class HttpClientAdapter:
             connection.close()
 
     def _throttle(self, host: str) -> None:
-        wait = self.delay - (time.monotonic() - self._last.get(host, 0.0))
+        # Prenotazione atomica: thread paralleli non partono in raffica
+        # sullo stesso host, ma l'attesa avviene fuori dal lock.
+        with self._throttle_lock:
+            now = time.monotonic()
+            if len(self._last) >= 1024:
+                stale = [
+                    name for name, ts in self._last.items()
+                    if ts + self.delay <= now
+                ]
+                for name in stale:
+                    self._last.pop(name, None)
+                while len(self._last) >= 1024:
+                    oldest = min(self._last, key=lambda name: self._last[name])
+                    self._last.pop(oldest, None)
+            start = max(now, self._last.get(host, 0.0) + self.delay) if host in self._last else now
+            self._last[host] = start
+            wait = start - now
         if wait > 0:
             time.sleep(wait)
-        self._last[host] = time.monotonic()
 
     @staticmethod
     def _query_url(url: str, params: Mapping[str, object] | None) -> str:
@@ -709,12 +828,78 @@ class HttpClientAdapter:
         combined = "&".join(part for part in (parsed.query, query) if part)
         return parsed._replace(query=combined).geturl()
 
+    def provider_health(self) -> dict[str, dict[str, object]]:
+        """Snapshot salute per host: nessun URL, query o chiave."""
+        return self._health.snapshot()
+
     def request(
         self,
         url: str,
         method: str = "GET",
         headers: Mapping[str, str] | None = None,
         data: bytes | None = None,
+    ) -> HttpResponse:
+        """Richiesta con cooldown provider e retry prudenti.
+
+        - Cooldown dichiarato (429/Retry-After/quota=0): attesa solo se
+          breve (<= max_cooldown_wait), altrimenti 429 sintetico senza
+          nuova chiamata e senza consumare quota.
+        - Retry di status solo GET idempotenti, solo transitori
+          (408/425/502/503/504, 429 con attesa breve), backoff limitato.
+        - POST mai ritentata qui: esito ambiguo/quota non si raddoppia.
+        """
+        method = method.upper()
+        host = ProviderHealthTracker.host_of(url)
+        wait = self._health.cooldown_remaining(host)
+        if wait > 0:
+            if wait <= self.max_cooldown_wait:
+                time.sleep(wait)
+            else:
+                seconds = int(math.ceil(wait))
+                return HttpResponse(
+                    url, 429, {"retry-after": str(seconds)}, b"",
+                    error=(
+                        f"limite di richieste/quota per {host}: attesa "
+                        f"dichiarata di circa {seconds} secondi, nessuna "
+                        "nuova chiamata inviata per non consumare quota; "
+                        "copertura ridotta, non assenza di dati"
+                    ),
+                    error_detail="provider cooldown attivo (429 precedente)",
+                )
+        attempt = 0
+        while True:
+            response = self._request_attempt(url, method, headers, data, _allow_network_retry=False)
+            self._health.record(response.url or url, response.status, response.headers)
+            if method != "GET" or attempt >= self.retries:
+                return response
+            retry_after = parse_retry_after(response.headers)
+            transient = response.status in {408, 425, 502, 503, 504} or (
+                response.status == 0
+                and not str(response.error_detail or "").startswith("security:")
+                and "richiesta non valida" not in str(response.error or "")
+            )
+            short_rate_limit = (
+                response.status == 429
+                and retry_after is not None
+                and retry_after <= self.max_cooldown_wait
+            )
+            if not (transient or short_rate_limit):
+                return response
+            backoff = self.retry_delay * (2 ** attempt)
+            delay = max(backoff, retry_after or 0.0)
+            if delay > max(self.max_cooldown_wait, self.retry_delay):
+                return response
+            if delay:
+                time.sleep(delay)
+            attempt += 1
+
+    def _request_attempt(
+        self,
+        url: str,
+        method: str = "GET",
+        headers: Mapping[str, str] | None = None,
+        data: bytes | None = None,
+        _allow_network_retry: bool = True,
     ) -> HttpResponse:
         request_headers = {"User-Agent": "osintr/1.0", "Accept": "*/*"}
         request_headers.update(headers or {})
@@ -726,6 +911,7 @@ class HttpClientAdapter:
             try:
                 current = url
                 current_method, current_data = method, data
+                current_headers = dict(request_headers)
                 for hop in range(self.max_redirects + 1):
                     parsed, host, port = _url_parts(current)
                     self._throttle(host)
@@ -743,13 +929,14 @@ class HttpClientAdapter:
                             current,
                             current_method,
                             current_data,
-                            request_headers,
+                            current_headers,
                         )
                         location = response_headers.get("location")
                         if (
                             status in {301, 302, 303, 307, 308}
                             and location is not None
                         ):
+                            _previous_url = current
                             current, current_method, current_data = _follow_redirect(
                                 current,
                                 status,
@@ -759,12 +946,13 @@ class HttpClientAdapter:
                                 hop,
                                 self.max_redirects,
                             )
+                            current_headers = _headers_for_redirect(current_headers, _previous_url, current)
                             continue
                         return HttpResponse(
                             current, status, response_headers, body, cookies
                         )
                     try:
-                        addresses = _resolve_public(host, port)
+                        addresses = self._resolve_cached(host, port)
                     except UnverifiableDnsError as exc:
                         # DNS di sistema non verificabile: ritenta via
                         # DNS-over-HTTPS SOLO se il problema e' CGNAT
@@ -800,7 +988,7 @@ class HttpClientAdapter:
                             # Keep the invariant even when a resolver is
                             # replaced by a test double or future adapter.
                             _public_ip(ip)
-                            context = ssl.create_default_context()
+                            context = self._tls_context()
                             if parsed.scheme == "https":
                                 connection = _PinnedHTTPSConnection(
                                     host, port, ip, self.timeout, context
@@ -816,7 +1004,7 @@ class HttpClientAdapter:
                                 current_method,
                                 path,
                                 body=current_data,
-                                headers=request_headers,
+                                headers=current_headers,
                             )
                             status, response_headers, body, cookies = (
                                 self._read_response(connection)
@@ -828,6 +1016,7 @@ class HttpClientAdapter:
                                 status in {301, 302, 303, 307, 308}
                                 and location is not None
                             ):
+                                _previous_url = current
                                 current, current_method, current_data = (
                                     _follow_redirect(
                                         current,
@@ -839,6 +1028,7 @@ class HttpClientAdapter:
                                         self.max_redirects,
                                     )
                                 )
+                                current_headers = _headers_for_redirect(current_headers, _previous_url, current)
                                 break
                             return HttpResponse(
                                 current, status, response_headers, body, cookies
@@ -898,7 +1088,7 @@ class HttpClientAdapter:
                 )
             except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
                 attempt += 1
-                if attempt > self.retries:
+                if attempt > self.retries or method != "GET" or not _allow_network_retry:
                     # Errore di rete grezzo (inglese, es. "TimeoutError:
                     # timed out"): il messaggio visibile e' tradotto in
                     # italiano, il testo grezzo resta in error_detail.
@@ -919,7 +1109,7 @@ class HttpClientAdapter:
                         error_detail=raw,
                     )
                 if self.retry_delay:
-                    time.sleep(self.retry_delay)
+                    time.sleep(self.retry_delay * (2 ** (attempt - 1)))
 
     def get(
         self,
@@ -988,6 +1178,39 @@ class HttpClientAdapter:
         return self.post(url, body, request_headers)
 
 
+
+def download_https_pinned(url: str, *, timeout: float = 30.0, max_bytes: int = 25_000_000, headers: Mapping[str, str] | None = None) -> bytes:
+    """Download HTTPS esplicito con DNS pinnato e redirect rivalidati.
+
+    Ogni hop deve restare HTTPS; il client sottostante risolve, valida
+    l'IP pubblico e si connette a quell'indirizzo (anti DNS-rebinding).
+    Solleva HttpSecurityError/OSError con messaggi senza segreti.
+    """
+    if timeout <= 0 or max_bytes < 1:
+        raise ValueError("parametri download non validi")
+    client = HttpClientAdapter(timeout=timeout, max_bytes=max_bytes + 1, delay=0, retries=0, max_redirects=0)
+    current = url
+    for _hop in range(6):
+        parsed, _host, _port = _url_parts(current)
+        if parsed.scheme != "https":
+            raise HttpSecurityError("download consentito solo via HTTPS")
+        response = client.request(current, "GET", headers=headers)
+        if response.status in {301, 302, 303, 307, 308}:
+            location = response.headers.get("location")
+            if not location:
+                raise HttpSecurityError("redirect HTTPS senza Location")
+            current = urllib.parse.urljoin(current, location)
+            continue
+        if response.status == 0:
+            raise HttpSecurityError(response.error or "download HTTPS fallito")
+        if not 200 <= response.status < 300:
+            raise HttpSecurityError(f"download HTTPS fallito (HTTP {response.status})")
+        if len(response.body) > max_bytes:
+            raise HttpSecurityError(f"download troppo grande: oltre {max_bytes} byte")
+        return response.body
+    raise HttpSecurityError("limite redirect HTTPS superato")
+
+
 Response = HttpResponse
 
 __all__ = [
@@ -1006,6 +1229,7 @@ __all__ = [
     "_resolve_public",
     "_url_parts",
     "classify_ip",
+    "download_https_pinned",
     "is_cgnat_ip",
     "is_proxy_allowed_host",
     "is_verifiable_ip",

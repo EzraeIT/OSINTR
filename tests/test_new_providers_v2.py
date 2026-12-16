@@ -170,21 +170,21 @@ class TestCrtSh(unittest.TestCase):
     def test_ricerca_organizzazione(self):
         http = FakeHttp()
         http.add(
-            "https://crt.sh/?q=LOTTERIA+ESEMPIO+LTDA&output=json",
+            "https://crt.sh/?q=QZX+LOTTERIA+LTDA&output=json",
             [
                 {
-                    "common_name": "banca-esempio.com.br",
+                    "common_name": "qzxbank.com.br",
                     "issuer_name": "C=US, O=GoDaddy",
-                    "name_value": "banca-esempio.com.br\nwww.banca-esempio.com.br",
+                    "name_value": "qzxbank.com.br\nwww.qzxbank.com.br",
                     "not_before": "2024-09-08T00:00:00",
                     "not_after": "2025-09-08T00:00:00",
                 }
             ],
         )
-        result = CrtShSource(http).organization_search("LOTTERIA ESEMPIO LTDA")
+        result = CrtShSource(http).organization_search("QZX LOTTERIA LTDA")
         self.assertEqual(result.status.status, "ok")
         self.assertEqual(result.data["certificate_count"], 1)
-        self.assertIn("banca-esempio.com.br", result.data["names"])
+        self.assertIn("qzxbank.com.br", result.data["names"])
         self.assertEqual(
             result.data["certificates"][0]["issuer_name"], "C=US, O=GoDaddy"
         )

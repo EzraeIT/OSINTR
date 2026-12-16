@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import copy
+import math
 import queue
 import threading
 import time
@@ -80,8 +81,12 @@ def _method(owner: Any, name: str, source_id: str) -> Callable[..., Any]:
 
 
 def _hostname(value: str) -> str:
-    parsed = urlparse(value if "://" in value else f"//{value}")
-    return (parsed.hostname or value).rstrip(".").lower()
+    try:
+        parsed = urlparse(value if "://" in value else f"//{value}")
+        host = parsed.hostname
+    except ValueError:
+        return value.rstrip(".").lower()
+    return (host or value).rstrip(".").lower()
 
 
 @dataclass
@@ -101,15 +106,18 @@ class DomainScanner:
         started = time.monotonic()
         timings: dict[str, float] = {}
         pending: dict[str, float] = {}
+        pending_lock = threading.Lock()
+        progress_lock = threading.Lock()
         skipped_fast_sources: list[str] = []
         def snapshot(source_id: str) -> None:
             elapsed = time.monotonic() - started
             if self.services.progress is not None:
-                self.services.progress(f"[{domain}] fonte {source_id} completata ({elapsed:.0f}s)")
+                with progress_lock:
+                    self.services.progress(f"[{domain}] fonte {source_id} completata ({elapsed:.0f}s)")
             if self.services.partial_snapshot is not None:
                 try:
                     snap_data = copy.deepcopy(data)
-                    snap_data["performance"] = {"mode": "fast" if self.config.fast else "full", "elapsed_seconds": round(time.monotonic()-started,2), "source_seconds": dict(timings), "slowest_sources": sorted(timings.items(), key=lambda x:-x[1])[:5], "pending_sources": sorted(pending), "skipped_sources": list(skipped_fast_sources), "comparable_to_full": not self.config.fast}
+                    snap_data["performance"] = {"mode": "fast" if self.config.fast else "full", "elapsed_seconds": round(time.monotonic()-started,2), "source_seconds": dict(timings), "slowest_sources": sorted(timings.items(), key=lambda x:-x[1])[:5], "pending_sources": sorted(list(pending)), "skipped_sources": list(skipped_fast_sources), "comparable_to_full": not self.config.fast}
                     partial = finish_result(target, snap_data, copy.deepcopy(statuses), copy.deepcopy(errors), copy.deepcopy(raw_sources), copy.deepcopy(findings), self.services.clock)
                     partial["partial"] = True; partial["scan_complete"] = False
                     self.services.partial_snapshot(partial)
@@ -124,72 +132,178 @@ class DomainScanner:
                 statuses[sid]["elapsed_seconds"] = round(elapsed, 2)
             snapshot(sid)
         def run_group(tasks: list[tuple[str, str, Callable[[], Any]]], timeout: float | None = None) -> dict[str, Any]:
-            """Fonti indipendenti in parallelo (thread daemon iSH-safe),
-            timeout per fonte e deadline scansione: una fonte lenta viene
-            marcata timeout, non blocca le altre ne' il processo."""
-            limit = timeout if timeout is not None else self.config.source_timeout
+            """Fonti indipendenti in parallelo (thread daemon iSH-safe).
+
+            Timeout per fonte dall'avvio reale (non dall'inizio del
+            gruppo: una fonte in coda non e' lenta), deadline scansione
+            complessiva e cancellazione cooperativa: dopo il timeout i
+            task non ancora partiti non partono piu' a vuoto.
+            """
+            raw_limit = timeout if timeout is not None else self.config.source_timeout
+            try:
+                limit = float(raw_limit)
+            except (TypeError, ValueError, OverflowError):
+                limit = 60.0
+            if not math.isfinite(limit) or limit <= 0:
+                limit = 60.0
             results: dict[str, Any] = {}
             if not tasks:
                 return results
-            workers = min(max(1, self.config.workers), len(tasks), 6)
+            from ..analysis.concurrency import clamp_workers
+
+            workers = min(clamp_workers(self.config.workers), len(tasks), 6)
             work: queue.Queue = queue.Queue()
             done_q: queue.Queue = queue.Queue()
-            for task in tasks:
-                work.put(task)
+            for index, task in enumerate(tasks):
+                work.put((index, *task))
+            cancelled = threading.Event()
+            state_lock = threading.Lock()
+            started_at: dict[int, float] = {}
+            abandoned: set[int] = set()
+
+            def scan_deadline_at() -> float | None:
+                if not self.config.scan_deadline:
+                    return None
+                try:
+                    value = float(self.config.scan_deadline)
+                except (TypeError, ValueError, OverflowError):
+                    return None
+                return started + value if math.isfinite(value) and value > 0 else None
+
             def worker() -> None:
                 while True:
                     try:
-                        sid, key, fn = work.get_nowait()
+                        index, sid, key, fn = work.get_nowait()
                     except queue.Empty:
                         return
-                    pending[sid] = time.monotonic()
-                    if self.services.progress is not None:
-                        self.services.progress(f"[{domain}] fonte {sid} in corso (timeout {limit:.0f}s)")
+                    with state_lock:
+                        skip = cancelled.is_set() or index in abandoned
+                    if skip:
+                        continue
                     t0 = time.monotonic()
+                    with state_lock:
+                        started_at[index] = t0
+                    with pending_lock:
+                        pending[sid] = t0
+                    if self.services.progress is not None:
+                        with progress_lock:
+                            self.services.progress(f"[{domain}] fonte {sid} in corso (timeout {limit:.0f}s)")
                     try:
                         result = fn()
-                        # Retry prudente una sola volta su errori transitori.
                         status = getattr(getattr(result, "status", None), "status", "")
                         message = str(getattr(getattr(result, "status", None), "error", "") or "").lower()
-                        if status == "error" and any(x in message for x in ("timeout","429","503","unreachable","tempor")):
-                            if self.services.progress is not None:
-                                self.services.progress(f"[{domain}] fonte {sid}: errore transitorio, un retry prudente")
-                            time.sleep(1.0); result = fn()
+                        metadata = getattr(result, "metadata", None) or {}
+                        http_status = metadata.get("http_status")
+                        retry_after = metadata.get("retry_after_seconds")
+                        quota_blocked = (
+                            http_status in (401, 403, 429)
+                            or any(x in message for x in (
+                                "429", "quota", "rate limit", "limite di richieste",
+                                "chiave non valida", "non autorizzat",
+                            ))
+                            or (isinstance(retry_after, (int, float))
+                                and not isinstance(retry_after, bool)
+                                and math.isfinite(float(retry_after))
+                                and retry_after > 5)
+                        )
+                        transient = any(x in message for x in (
+                            "timeout", "503", "unreachable", "tempor",
+                        )) or http_status in (408, 425, 502, 503, 504)
+                        deadline = scan_deadline_at()
+                        source_deadline = t0 + limit
+                        if deadline is not None:
+                            source_deadline = min(source_deadline, deadline)
+                        if (
+                            status == "error" and transient and not quota_blocked
+                            and not cancelled.is_set()
+                            and time.monotonic() < source_deadline
+                        ):
+                            wait = 1.0
+                            if isinstance(retry_after, (int, float)) and retry_after > 0:
+                                wait = max(wait, float(retry_after))
+                            wait = min(wait, max(0.0, source_deadline - time.monotonic()))
+                            if wait > 0:
+                                if self.services.progress is not None:
+                                    with progress_lock:
+                                        self.services.progress(f"[{domain}] fonte {sid}: errore transitorio, un retry prudente")
+                                time.sleep(wait)
+                                if not cancelled.is_set():
+                                    result = fn()
                     except Exception as exc:
                         from ._common import failed_source
                         result = failed_source(sid, exc)
-                    pending.pop(sid, None)
-                    done_q.put((sid, key, result, time.monotonic()-t0))
+                    with pending_lock:
+                        pending.pop(sid, None)
+                    done_q.put((index, sid, key, result, time.monotonic() - t0))
+
             threads = [threading.Thread(target=worker, daemon=True, name="osintr-source") for _ in range(workers)]
-            for t in threads: t.start()
-            remaining = {sid: key for sid, key, _ in tasks}
+            for t in threads:
+                t.start()
+            remaining: dict[int, tuple[str, str]] = {
+                index: (sid, key) for index, (sid, key, _) in enumerate(tasks)
+            }
             group_started = time.monotonic()
             while remaining:
                 now = time.monotonic()
-                waits = [limit - (now-group_started)]
-                if self.config.scan_deadline:
-                    waits.append(self.config.scan_deadline - (now-started))
-                wait = max(0.0, min(waits))
+                deadlines: list[float] = []
+                with state_lock:
+                    started_copy = dict(started_at)
+                for index in remaining:
+                    wave = index // workers + 1
+                    # Coda: allowance per ondata; avviata: timeout pieno
+                    # dal suo avvio reale.
+                    deadlines.append(group_started + limit * wave)
+                    if index in started_copy:
+                        deadlines.append(started_copy[index] + limit)
+                scan_deadline = scan_deadline_at()
+                if scan_deadline is not None:
+                    deadlines.append(scan_deadline)
+                wait = max(0.0, min(deadlines) - now) if deadlines else 0.0
                 try:
-                    sid, key, result, elapsed = done_q.get(timeout=min(wait, 1.0) if wait else 0)
+                    index, sid, key, result, elapsed = done_q.get(
+                        timeout=min(wait, 0.25) if wait else 0
+                    )
                 except queue.Empty:
-                    if wait <= 0:
-                        break
+                    now = time.monotonic()
+                    expired = []
+                    with state_lock:
+                        started_copy = dict(started_at)
+                    for idx in list(remaining):
+                        wave_deadline = group_started + limit * (idx // workers + 1)
+                        own_deadline = (
+                            started_copy[idx] + limit
+                            if idx in started_copy else wave_deadline
+                        )
+                        effective = max(wave_deadline, own_deadline)
+                        if scan_deadline is not None:
+                            effective = min(effective, scan_deadline)
+                        if now >= effective:
+                            expired.append(idx)
+                    if not expired:
+                        continue
+                    from ..sources._common import error_result
+                    for idx in expired:
+                        sid, key = remaining.pop(idx)
+                        with state_lock:
+                            abandoned.add(idx)
+                        with pending_lock:
+                            pending.pop(sid, None)
+                        if scan_deadline is not None and now >= scan_deadline:
+                            reason = f"deadline scansione {self.config.scan_deadline:.0f}s raggiunta durante {sid}: fonte lenta abbandonata"
+                        elif idx not in started_copy:
+                            reason = f"timeout fonte {limit:.0f}s in coda: marcata lenta e abbandonata, altre fonti proseguono"
+                        else:
+                            reason = f"timeout fonte {limit:.0f}s: marcata lenta e abbandonata, altre fonti proseguono"
+                        result = error_result(sid, reason)
+                        results[sid] = result
+                        collect(result, key, now - group_started)
                     continue
-                if sid not in remaining:
+                if index not in remaining:
                     continue
-                remaining.pop(sid)
+                remaining.pop(index)
                 results[sid] = result
                 collect(result, key, elapsed)
-            for sid, key in remaining.items():
-                pending.pop(sid, None)
-                from ..sources._common import error_result
-                reason = f"timeout fonte {limit:.0f}s: marcata lenta e abbandonata, altre fonti proseguono"
-                if self.config.scan_deadline and time.monotonic()-started >= self.config.scan_deadline:
-                    reason = f"deadline scansione {self.config.scan_deadline:.0f}s raggiunta durante {sid}: fonte lenta abbandonata"
-                result = error_result(sid, reason)
-                results[sid] = result
-                collect(result, key, time.monotonic()-group_started)
+            cancelled.set()
             return results
         def skip_fast(source_id: str, key: str | None = None) -> None:
             if source_id not in skipped_fast_sources:
@@ -258,6 +372,120 @@ class DomainScanner:
         if direct_status != "ok" or direct_http in (401, 403, 429, 503):
             run_group([("archived_homepage", "archived_homepage", lambda: safe_call("archived_homepage", cast(Any, _method(infra, "archived_homepage", "archived_homepage")), domain))])
 
+        # Chiusura rapida DNS (0.18.39): nome che non risolve in modo
+        # definitivo (DNS ok ma nessun record A/AAAA/CNAME/NS/SOA e
+        # homepage in errore DNS) non deve consumare minuti in fonti
+        # dipendenti dal sito vivo (crawl, JS, surface, exposures,
+        # theHarvester, dorking). Restano le fonti passive storiche/
+        # reputazione gia' raccolte o rapide; le saltate sono dichiarate
+        # skipped con motivo, mai errori ne' assenze provate.
+        _dns_now = data.get("dns") if isinstance(data.get("dns"), dict) else {}
+        _dns_empty = bool(_dns_now) and all(
+            not _dns_now.get(kind)
+            for kind in ("A", "AAAA", "CNAME", "NS", "SOA")
+        )
+        _http_error = str(
+            (statuses.get("http_fingerprint") or {}).get("error") or ""
+        ).casefold()
+        _dns_unresolved = (
+            _dns_empty
+            and (statuses.get("dns") or {}).get("status") == "ok"
+            and any(
+                marker in _http_error
+                for marker in (
+                    "errore dns", "non si risolve", "does not resolve",
+                    "name or service not known", "nxdomain",
+                )
+            )
+        )
+        if _dns_unresolved:
+            data["dns_resolution"] = "non_risolve"
+            data["quick_close"] = {
+                "reason": (
+                    "nome DNS non risolve: chiusura rapida, fonti "
+                    "dipendenti dal sito vivo saltate con motivo"
+                ),
+                "elapsed_seconds": round(time.monotonic() - started, 2),
+            }
+            _quick_reason = (
+                "saltata per chiusura rapida: nome DNS non risolve, "
+                "fonte dipendente dal sito vivo"
+            )
+            def skip_quick(source_id: str, key: str | None = None) -> None:
+                collect(empty_source(source_id, _quick_reason),
+                        key or source_id, 0.0)
+            skip_quick("dns_zone_transfer")
+            for _sid, _key in (
+                ("ip_info", "ip_info"), ("reverse_dns", "reverse_dns"),
+                ("reverse_ip", "reverse_ip"), ("abuseipdb", "abuseipdb"),
+                ("greynoise", "greynoise"), ("ripestat", "ripestat"),
+                ("hackertarget_reverse_ip", "hackertarget_reverse_ip"),
+                ("shodan_internetdb", "exposed_ports"),
+                ("additional_scan_engines", "additional_scan_engines"),
+                ("tls", "ssl"),
+            ):
+                skip_quick(_sid, _key)
+            # Reputazione passiva rapida: puo' avere storia anche se
+            # il nome oggi non risolve.
+            run_group([
+                ("virustotal", "virustotal", lambda: safe_call("virustotal", cast(Any, infra.virustotal), domain)),
+                ("otx", "otx", lambda: safe_call("otx", cast(Any, infra.otx), domain)),
+                ("urlscan_search", "urlscan_search", lambda: safe_call("urlscan_search", cast(Any, infra.urlscan_search), domain)),
+                ("abusech", "abusech", lambda: safe_call("abusech", cast(Any, infra.abusech), domain)),
+                ("email_auth", "email_auth", lambda: safe_call("email_auth", cast(Any, _method(infra, "email_auth", "email_auth")), domain)),
+                ("hudsonrock", "hudsonrock", lambda: safe_call("hudsonrock", cast(Any, infra.hudsonrock_domain), domain)),
+                ("hunter", "hunter", lambda: safe_call("hunter", cast(Any, infra.hunter), domain)),
+            ])
+            from ..sources.email_auth import email_auth_finding
+            _auth_finding = email_auth_finding(data.get("email_auth"))
+            if _auth_finding:
+                findings.append(_auth_finding)
+            for _sid, _key in (
+                ("spf_analysis", "spf_analysis"),
+                ("securitytrails", "securitytrails"),
+                ("hackertarget_host_search", "hackertarget_host_search"),
+                ("historical_urls", "historical_urls"),
+                ("js_analysis", "js_analysis"),
+                ("nvd", "known_vulnerabilities"),
+                ("kev", "kev"),
+                ("additional_pages", "additional_pages"),
+                ("media_analysis", "media_analysis"),
+                ("discovered_contacts_analysis", "discovered_contacts_analysis"),
+                ("discovered_crypto_analysis", "discovered_crypto_analysis"),
+                ("discovered_company_analysis", "discovered_company_analysis"),
+                ("social_profile_pivot", "social_profile_pivot"),
+                ("domain_surface", "domain_surface"),
+                ("exposures", "exposures"),
+                ("theharvester", "theharvester"),
+                ("web_search", "dorking"),
+                ("telegram", "telegram"),
+                ("intelligence_x", "darkweb"),
+            ):
+                skip_quick(_sid, _key)
+            data["social_profiles_found"] = []
+            data["performance"] = {
+                "mode": "quick_close_dns",
+                "elapsed_seconds": round(time.monotonic() - started, 2),
+                "source_seconds": dict(timings),
+                "slowest_sources": sorted(timings.items(), key=lambda x: -x[1])[:5],
+                "pending_sources": sorted(pending),
+                "skipped_sources": [
+                    sid for sid, st in statuses.items()
+                    if st.get("status") == "skipped"
+                ],
+                "comparable_to_full": False,
+            }
+            if self.services.progress is not None:
+                with progress_lock:
+                    self.services.progress(
+                        f"[{domain}] nome DNS non risolve: chiusura rapida "
+                        "con fonti passive, resto saltato con motivo"
+                    )
+            return finish_result(
+                target, data, statuses, errors, raw_sources, findings,
+                self.services.clock,
+            )
+
         if self.config.fast:
             skip_fast("dns_zone_transfer")
         else:
@@ -306,6 +534,7 @@ class DomainScanner:
             ("otx", "otx", lambda: safe_call("otx", cast(Any, infra.otx), domain)),
             ("urlscan_search", "urlscan_search", lambda: safe_call("urlscan_search", cast(Any, infra.urlscan_search), domain)),
             ("abusech", "abusech", lambda: safe_call("abusech", cast(Any, infra.abusech), domain)),
+            ("email_auth", "email_auth", lambda: safe_call("email_auth", cast(Any, _method(infra, "email_auth", "email_auth")), domain)),
         ]
         if self.config.fast:
             skip_fast("spf_analysis"); skip_fast("securitytrails")
@@ -315,6 +544,10 @@ class DomainScanner:
                 ("securitytrails", "securitytrails", lambda: safe_call("securitytrails", cast(Any, infra.securitytrails), domain)),
             ]
         run_group(reputation)
+        from ..sources.email_auth import email_auth_finding
+        _auth_finding = email_auth_finding(data.get("email_auth"))
+        if _auth_finding:
+            findings.append(_auth_finding)
         if self.config.fast:
             skip_fast("hackertarget_host_search"); skip_fast("hunter")
             run_group([("hudsonrock", "hudsonrock", lambda: safe_call("hudsonrock", cast(Any, infra.hudsonrock_domain), domain))])

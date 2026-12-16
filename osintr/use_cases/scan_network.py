@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from ..analysis.company_people import company_people_from_report
 from ..analysis.correlation import find_correlations
 from ..analysis.verdict import compute_verdict
 from ..domain.cases import CaseDocument
@@ -22,12 +23,22 @@ from ..domain.findings import Finding
 PERSON_KINDS = frozenset(
     {
         "Amministratore societario",
+        "Ex amministratore societario",
+        "Rappresentante legale societario",
+        "Ex rappresentante legale societario",
+        "Socio societario",
+        "Ex socio societario",
+        "Soggetto societario collegato",
         "WHOIS owner/person",
         "Persona target",
         "Nome persona",
     }
 )
-CORPORATE_ROLE_KINDS = frozenset({"Amministratore societario", "WHOIS owner/person"})
+CORPORATE_ROLE_KINDS = frozenset({
+    "Amministratore societario", "Ex amministratore societario",
+    "Rappresentante legale societario",
+    "Ex rappresentante legale societario", "WHOIS owner/person",
+})
 SEVERITY_ORDER = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
 TYPE_LABEL_IT = {
     "domain": "Dominio",
@@ -253,62 +264,31 @@ def _classification_reasons(
 
 
 def _admins_from_company_data(data: Mapping[str, Any]) -> list[str]:
-    names: list[str] = []
-    sections = [_mapping(data.get("company_registry"))]
-    discovered = _mapping(data.get("discovered_company_analysis"))
-    sections.extend(
-        _mapping(_mapping(info).get("registry"))
-        for info in _mapping(discovered.get("cnpj")).values()
-    )
-    for section in sections:
-        for socio in _values(section.get("socios")):
-            item = _mapping(socio)
-            name = item.get("nome") or item.get("name")
-            role = str(item.get("qualificacao") or item.get("role") or "").lower()
-            if name and any(
-                word in role
-                for word in (
-                    "administrador",
-                    "presidente",
-                    "diretor",
-                    "director",
-                    "manager",
-                )
-            ):
-                normalized = str(name).upper()
-                if normalized not in names:
-                    names.append(normalized)
-    return names
+    return [
+        person["name"].upper()
+        for person in company_people_from_report(data)
+        if person.get("role_category") in {
+            "amministratore", "socio_amministratore",
+        }
+        and person.get("subject_type") != "persona_giuridica"
+    ]
 
 
 def _all_socios(data: Mapping[str, Any]) -> list[str]:
-    """Tutti i soci/amministratori (nome + ruolo) da tutti i registri.
-
-    A differenza di ``_admins_from_company_data`` (solo ruoli dirigenziali),
-    qui non si filtra per ruolo: le schede devono mostrare tutti i soci.
-    """
-
+    """Tutti i soggetti societari con ruolo/stato/date, deduplicati."""
     partners: list[str] = []
-    seen: set[str] = set()
-    sections = [_mapping(data.get("company_registry"))]
-    discovered = _mapping(data.get("discovered_company_analysis"))
-    sections.extend(
-        _mapping(_mapping(info).get("registry"))
-        for info in _mapping(discovered.get("cnpj")).values()
-    )
-    for section in sections:
-        for socio in _values(section.get("socios")):
-            item = _mapping(socio)
-            name = item.get("nome") or item.get("name")
-            if not name:
-                continue
-            role = str(item.get("qualificacao") or item.get("role") or "").strip()
-            label = str(name).upper()
-            if role:
-                label += f" ({role})"
-            if label not in seen:
-                seen.add(label)
-                partners.append(label)
+    for person in company_people_from_report(data):
+        label = person["name"].upper()
+        details = [person.get("role_raw") or person.get("role_label")]
+        if person.get("joined_on"):
+            details.append(f"dal {person['joined_on']}")
+        if person.get("left_on"):
+            details.append(f"al {person['left_on']}")
+        details = [str(item) for item in details if item]
+        if details:
+            label += f" ({'; '.join(details)})"
+        if label not in partners:
+            partners.append(label)
     return partners
 
 
