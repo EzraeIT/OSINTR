@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from xml.sax.saxutils import escape as _xml_escape  # nosec B406 - solo escaping
 
+from ..analysis.executive import build_executive_summary, calibrate_evidence_confidence
+from .i18n import normalize_lang, t, verdict_label
 from ..analysis.graph_analytics import analyze_graph
 from ..analysis.graph_model import (
     model_from_case,
@@ -255,6 +257,14 @@ def _normalise_correlations(
                 else {},
                 "sources": [_text(s, 200) for s in _values(corr.get("sources"))],
                 "reason": _text(corr.get("reason"), 400),
+                "entity_status": _text(corr.get("entity_status"), 80),
+                "entity_note": _text(corr.get("entity_note"), 400),
+                "identity_assertion": False,
+                "evidence_confidence": corr.get("evidence_confidence")
+                if isinstance(corr.get("evidence_confidence"), Mapping)
+                else calibrate_evidence_confidence(corr),
+                "review": redact_obj(dict(corr["review"]))
+                if isinstance(corr.get("review"), Mapping) else None,
             }
         )
     return normalised[:_MAX_CORRELATIONS]
@@ -644,7 +654,9 @@ def build_case_report_data(
             if isinstance(item.get("points"), (int, float))
             else None,
             "detail": _text(item.get("detail"), 600),
-            "source": _text(item.get("source"), 120),
+            "source": _text(item.get("source"), 160),
+            "confidence": _text(item.get("confidence"), 40),
+            "evidence_confidence": calibrate_evidence_confidence(item),
         }
         for item in _values(built_model.get("findings"))
         if isinstance(item, Mapping)
@@ -654,8 +666,12 @@ def build_case_report_data(
             "date": _text(item.get("date"), 60),
             "label": _text(item.get("label"), 400),
             "target": _text(item.get("target"), 200),
-            "source": _text(item.get("source"), 120),
-            "confidence": _text(item.get("confidence"), 60),
+            "source": _text(item.get("source"), 240),
+            "display_date": _text(item.get("display_date"), 60),
+            "precision": _text(item.get("precision"), 30),
+            "future": bool(item.get("future")),
+            "date_confidence": _text(item.get("date_confidence") or item.get("confidence"), 60),
+            "confidence": _text(item.get("date_confidence") or item.get("confidence"), 60),
         }
         for item in _values(built_model.get("timeline"))
         if isinstance(item, Mapping)
@@ -686,7 +702,7 @@ def build_case_report_data(
         or _text(built_model.get("title"), 200)
         or (f"Rapporto di caso {ref}" if ref else "Rapporto di caso")
     )
-    return {
+    data = {
         "cover": {
             "title": cover_title,
             "case_ref": ref,
@@ -746,6 +762,10 @@ def build_case_report_data(
             "edge_count": len(_values(built_model.get("edges"))),
         },
     }
+    executive = build_executive_summary(data)
+    data["executive"] = executive
+    data["entity_resolution"] = executive["entity_resolution"]
+    return data
 
 
 def _ensure_data(
@@ -778,7 +798,12 @@ main{max-width:1080px;margin:0 auto;padding:16px}h1{font-size:1.6rem;margin:.2re
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0;overflow-x:auto}
 .muted{color:var(--muted)}table{border-collapse:collapse;width:100%;font-size:.92rem}th,td{border-bottom:1px solid var(--line);text-align:left;padding:6px 8px;vertical-align:top}
 code{word-break:break-all}pre{white-space:pre-wrap;word-break:break-word}.verdict{font-weight:700}
-nav a{margin-right:12px;color:var(--accent)}@media print{body{background:#fff}nav{display:none}.card{break-inside:avoid}}
+nav a{margin-right:12px;color:var(--accent)}
+.skip{position:absolute;left:-9999px;top:0;background:var(--card);color:var(--text);padding:10px 14px;z-index:10}
+.skip:focus{left:8px;top:8px}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+caption{text-align:left;font-weight:600;padding:6px 8px}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+@media print{body{background:#fff;color:#000}nav,.skip{display:none}.card{break-inside:avoid}}
 """
 
 
@@ -786,8 +811,8 @@ def _esc(value: Any) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
 
 
-def _table(headers: Sequence[str], rows: Sequence[Sequence[Any]], empty: str) -> str:
-    head = "".join(f"<th>{_esc(header)}</th>" for header in headers)
+def _table(headers: Sequence[str], rows: Sequence[Sequence[Any]], empty: str, caption: str = "") -> str:
+    head = "".join(f'<th scope="col">{_esc(header)}</th>' for header in headers)
     if rows:
         body = "".join(
             "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>"
@@ -795,8 +820,10 @@ def _table(headers: Sequence[str], rows: Sequence[Sequence[Any]], empty: str) ->
         )
     else:
         body = f'<tr><td colspan="{len(headers)}" class="muted">{_esc(empty)}</td></tr>'
+    caption_text = caption or ("Tabella: " + ", ".join(str(h) for h in headers))
     return (
-        f'<section class="card"><table><thead><tr>{head}</tr></thead>'
+        f'<section class="card"><table><caption>{_esc(caption_text)}</caption>'
+        f"<thead><tr>{head}</tr></thead>"
         f"<tbody>{body}</tbody></table></section>"
     )
 
@@ -804,6 +831,7 @@ def _table(headers: Sequence[str], rows: Sequence[Sequence[Any]], empty: str) ->
 def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
     """HTML completo autosufficiente, offline, senza script/link esterni."""
 
+    lang = normalize_lang(kwargs.pop("lang", "it"))
     report = _ensure_data(data, kwargs)
     cover = _mapping(report.get("cover"))
     summary = _mapping(report.get("verdict_summary"))
@@ -814,14 +842,14 @@ def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
     for row in _values(report.get("targets")):
         if not isinstance(row, Mapping):
             continue
-        verdict = str(row.get("verdict") or "non scansionato")
+        verdict = str(row.get("verdict") or t(lang, "not_scanned"))
         color = _VERDICT_COLORS.get(verdict, "#5d6d7e")
         reasons = "<br>".join(_esc(r) for r in _values(row.get("reasons")))
         target_rows.append(
             [
                 _esc(row.get("target")),
                 _esc(row.get("type")),
-                f'<span class="verdict" style="color:{color}">{_esc(verdict)}</span>'
+                f'<span class="verdict" style="color:{color}">{_esc(verdict_label(verdict, lang))}</span>'
                 + (f" ({_esc(row.get('score'))})" if row.get("score") is not None else ""),
                 reasons or '<span class="muted">—</span>',
                 _esc(row.get("scanned_at") or "—"),
@@ -841,7 +869,12 @@ def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
                 )
                 or ", ".join(str(s) for s in _values(item.get("sources")))
             ),
-            _esc(item.get("reason")),
+            _esc(
+                f"{item.get('entity_status') or ''} · confidenza evidenza "
+                f"{_mapping(item.get('evidence_confidence')).get('score', 'n/d')}/100 "
+                f"({_mapping(item.get('evidence_confidence')).get('band', 'n/d')}) · "
+                f"{item.get('entity_note') or item.get('reason') or ''}"
+            ),
         ]
         for item in _values(report.get("correlations"))
         if isinstance(item, Mapping)
@@ -853,7 +886,7 @@ def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
             _esc(item.get("degree")),
             _esc(item.get("betweenness")),
             _esc(item.get("closeness")),
-            _esc(item.get("verdict") or "—"),
+            _esc(verdict_label(item.get("verdict"), lang) or "—"),
         ]
         for item in _values(analytics.get("top_central"))
         if isinstance(item, Mapping)
@@ -878,11 +911,11 @@ def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
     )
     timeline_rows = [
         [
-            _esc(item.get("date")),
+            _esc((item.get("display_date") or item.get("date")) + (" (futura/scadenza)" if item.get("future") else "")),
             _esc(item.get("label")),
             _esc(item.get("target")),
             _esc(item.get("source")),
-            _esc(item.get("confidence")),
+            _esc(f"{item.get('precision') or ''} · {item.get('date_confidence') or item.get('confidence') or ''}"),
         ]
         for item in _values(report.get("timeline"))
         if isinstance(item, Mapping)
@@ -894,7 +927,11 @@ def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
             _esc(item.get("severity")),
             _esc(item.get("points") if item.get("points") is not None else ""),
             _esc(item.get("detail")),
-            _esc(item.get("source")),
+            _esc(
+                f"{item.get('source') or ''} · confidenza evidenza "
+                f"{_mapping(item.get('evidence_confidence')).get('score', 'n/d')}/100 "
+                f"({_mapping(item.get('evidence_confidence')).get('band', 'n/d')})"
+            ),
         ]
         for item in _values(report.get("findings"))
         if isinstance(item, Mapping)
@@ -991,11 +1028,11 @@ def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
             f"<pre>{_esc(ai_text)}</pre></section>"
         )
     counts_text = ", ".join(
-        f"{name}: {count}"
+        f"{verdict_label(name, lang)}: {count}"
         for name, count in _mapping(summary.get("counts")).items()
-    ) or "nessun verdetto per target"
+    ) or t(lang, "no_verdicts")
     network_text = (
-        f"Verdetto di rete (dai dati sorgente): {_esc(network.get('verdict'))}"
+        f"{t(lang, 'network_verdict')}: {_esc(verdict_label(network.get('verdict'), lang))}"
         + (f" ({_esc(network.get('score'))})" if network.get("score") is not None else "")
         if network
         else _esc(summary.get("note"))
@@ -1006,42 +1043,74 @@ def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
     notes_items = "".join(
         f"<li>{_esc(note)}</li>" for note in _values(report.get("notes"))
     )
+    executive = _mapping(report.get("executive")) or build_executive_summary(report)
+    def _li(items):
+        return "".join(f"<li>{_esc(item)}</li>" for item in items) or '<li class="muted">Nessuno dai dati raccolti.</li>'
+    executive_block = f"""
+<h2 id="esecutiva">{t(lang, "executive")}</h2>
+<section class="card">
+<p><strong>{_esc(executive.get('headline'))}</strong></p>
+<h3>{t(lang, "decision_basis")}</h3><ul>{_li(_values(executive.get('decision_basis')))}</ul>
+<h3>{t(lang, "key_evidence")}</h3><ul>{_li([
+    f"{i.get('code')} · {i.get('target')} · confidenza evidenza {_mapping(i.get('confidence')).get('score')}/100 ({_mapping(i.get('confidence')).get('band')}) · {i.get('detail')}"
+    for i in _values(executive.get('key_evidence')) if isinstance(i, Mapping)
+])}</ul>
+<h3>{t(lang, "key_links")}</h3><ul>{_li([
+    f"{i.get('id')}: {', '.join(str(t) for t in _values(i.get('targets')))} — {i.get('reading')}"
+    for i in _values(executive.get('key_links')) if isinstance(i, Mapping)
+])}</ul>
+<h3>{t(lang, "timeline_key")}</h3><ul>{_li([
+    f"{i.get('display_date')} ({i.get('precision')}, {i.get('date_confidence')}): {i.get('label')} · {i.get('target')}"
+    for i in _values(executive.get('timeline_key')) if isinstance(i, Mapping)
+])}</ul>
+<h3>{t(lang, "uncertainties")}</h3><ul>{_li(_values(executive.get('uncertainties')))}</ul>
+<h3>{t(lang, "next_checks")}</h3><ul>{_li(_values(executive.get('next_checks')))}</ul>
+<p class="muted">{_esc(' '.join(str(x) for x in _values(executive.get('limits'))))}</p>
+</section>
+<h2 id="entita">{t(lang, "entity_resolution")}</h2>
+<section class="card"><ul>{_li([
+    f"{e.get('id')}: {', '.join(str(t) for t in _values(e.get('targets')))} — {e.get('reading')} (identità non attribuita)"
+    for e in _values(report.get('entity_resolution')) if isinstance(e, Mapping)
+])}</ul></section>
+"""
     meta_bits = [
-        f"Generato offline: {_esc(cover.get('generated_at'))}",
+        f"{t(lang, 'generated_offline')}: {_esc(cover.get('generated_at'))}",
         f"Target: {_esc(cover.get('target_count', 0))} "
-        f"(scansionati {_esc(cover.get('scanned_count', 0))})",
+        f"({t(lang, 'scanned')} {_esc(cover.get('scanned_count', 0))})",
         f"Finding: {_esc(cover.get('finding_count', 0))}",
         f"Correlazioni: {_esc(cover.get('correlation_count', 0))}",
     ]
     if cover.get("case_ref"):
-        meta_bits.insert(0, f"Caso: {_esc(cover.get('case_ref'))}")
+        meta_bits.insert(0, f"{t(lang, 'case')}: {_esc(cover.get('case_ref'))}")
     if cover.get("analyst"):
-        meta_bits.append(f"Analista: {_esc(cover.get('analyst'))}")
+        meta_bits.append(f"{t(lang, 'analyst')}: {_esc(cover.get('analyst'))}")
     return f"""<!DOCTYPE html>
-<html lang="it">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{_esc(cover.get('title') or 'Rapporto di caso osintr')}</title>
+<title>{_esc(cover.get('title') or t(lang, 'case_report'))}</title>
 <style>{_CSS}</style>
 </head>
 <body>
-<main>
-<h1>{_esc(cover.get('title') or 'Rapporto di caso osintr')}</h1>
-<p class="muted">{' · '.join(meta_bits)} · file unico offline, nessuna risorsa esterna, nessuno script</p>
+<a class="skip" href="#contenuto">{t(lang, "skip_content")}</a>
+<main id="contenuto" tabindex="-1">
+<h1>{_esc(cover.get('title') or t(lang, 'case_report'))}</h1>
+<p class="muted">{' · '.join(meta_bits)} · {t(lang, "offline_note")}</p>
 {f"<p>{_esc(cover.get('case_title'))}</p>" if cover.get('case_title') else ''}
 {f"<p class='muted'>{_esc(cover.get('case_notes'))}</p>" if cover.get('case_notes') else ''}
-<nav>
-<a href="#target">Target e verdetti</a><a href="#correlazioni">Correlazioni</a><a href="#grafo">Analitica grafo</a><a href="#timeline">Timeline</a><a href="#finding">Finding</a><a href="#fonti">Fonti/errori/copertura</a><a href="#evidenze">Evidenze/hash</a><a href="#limiti">Limiti</a>
+<nav aria-label="{t(lang, 'sections')}">
+<a href="#esecutiva">{t(lang, "nav_executive")}</a><a href="#target">{t(lang, "targets_verdicts")}</a><a href="#correlazioni">{t(lang, "nav_correlations")}</a><a href="#grafo">{t(lang, "nav_graph")}</a><a href="#timeline">Timeline</a><a href="#finding">{t(lang, "findings")}</a><a href="#fonti">{t(lang, "nav_sources")}</a><a href="#evidenze">{t(lang, "nav_evidence")}</a><a href="#limiti">{t(lang, "nav_limits")}</a>
 </nav>
 <section class="card"><strong>{network_text}</strong>
-<p>Verdetti per target: {_esc(counts_text)}.</p></section>
-<h2 id="target">Target e verdetti</h2>
+<p>{t(lang, "verdicts_by_target")}: {_esc(counts_text)}.</p><p class="muted">{t(lang, "data_language_note")}</p></section>
+{executive_block}
+<h2 id="target">{t(lang, "targets_verdicts")}</h2>
 {_table(["Target", "Tipo", "Verdetto", "Ragioni", "Scansione", "Finding"], target_rows, "Nessun target nel caso/report.")}
-<h2 id="correlazioni">Correlazioni (identificatori condivisi)</h2>
+<h2 id="correlazioni">{t(lang, "correlations")}</h2>
 <p class="muted">Un identificatore condiviso è un collegamento da verificare, non prova di stesso proprietario.</p>
 {_table(["Tipo", "Valore", "Forza", "Target", "Provenienza", "Motivo"], correlation_rows, "Nessuna correlazione tra target nei dati raccolti.")}
-<h2 id="grafo">Analitica del grafo</h2>
+<h2 id="grafo">{t(lang, "graph_analytics")}</h2>
 <section class="card"><p>Nodi {_esc(analytics.get('node_count', 0))}, archi {_esc(analytics.get('edge_count', 0))}, componenti {_esc(analytics.get('component_count', 0))}, cluster {_esc(analytics.get('cluster_count', 0))} (modularità {_esc(analytics.get('modularity', 0))}). Metodo: {_esc(analytics.get('method', ''))}</p>
 <p class="muted">Centralità e cluster descrivono la struttura dei dati raccolti: non provano proprietà comune né illecito.</p>
 {f"<p>Nodi ponte (rimuoverli separa il grafo): {_esc(articulation)}</p>" if articulation else ''}
@@ -1052,24 +1121,24 @@ def render_case_report_html(data: Mapping[str, Any], **kwargs: Any) -> str:
 <section class="card"><ul>{component_items}</ul></section>
 <h3>Cluster</h3>
 <section class="card"><ul>{cluster_items}</ul></section>
-<h2 id="timeline">Timeline (solo date da evidenze/eventi caso)</h2>
+<h2 id="timeline">{t(lang, "timeline")}</h2>
 {_table(["Data", "Evento", "Target", "Fonte", "Confidenza"], timeline_rows, "Nessun evento datato da evidenze.")}
-<h2 id="finding">Finding</h2>
+<h2 id="finding">{t(lang, "findings")}</h2>
 {_table(["Target", "Codice", "Severità", "Punti", "Dettaglio", "Fonte"], finding_rows, "Nessun finding nei dati raccolti.")}
-<h2 id="fonti">Fonti, errori e copertura</h2>
+<h2 id="fonti">{t(lang, "sources_coverage")}</h2>
 <h3>Copertura per target</h3>
 {_table(["Target", "Fonti ok", "Errori", "Saltate", "Modalità", "Fonti decisive mancanti", "Copertura insufficiente"], coverage_rows, "Copertura non dichiarata nei report sorgente.")}
 <h3>Stato delle fonti</h3>
 {_table(["Target", "Fonte", "Stato", "Motivo / dettaglio"], source_rows, "Stato delle fonti non registrato nei report sorgente.")}
 <h3>Errori</h3>
 {_table(["Target", "Fonte", "Errore"], error_rows, "Nessun errore di fonte registrato.")}
-<h2 id="evidenze">Evidenze e hash</h2>
+<h2 id="evidenze">{t(lang, "evidence_hash")}</h2>
 <section class="card">{f'<ul>{evidence_items}</ul>' if evidence_items else '<p class="muted">Nessun bundle prove registrato nei dati sorgente.</p>'}</section>
 <h3>Impronte SHA-256 dei report sorgente (JSON canonico)</h3>
 {_table(["Target", "SHA-256 report"], hash_rows, "Nessun report sorgente con impronta calcolabile.")}
 {watch_block}
 {ai_block}
-<h2 id="limiti">Limiti e metodo</h2>
+<h2 id="limiti">{t(lang, "limits_method")}</h2>
 <section class="card"><ul>{limits_items}</ul>{f'<h3>Note dai dati sorgente</h3><ul>{notes_items}</ul>' if notes_items else ''}</section>
 </main>
 </body>
@@ -1143,6 +1212,7 @@ def render_case_report_pdf(
     rimedio e alternativa HTML: nessun PDF parziale viene lasciato.
     """
 
+    lang = normalize_lang(kwargs.pop("lang", "it"))
     report = _ensure_data(data, kwargs)
     destination = Path(path).expanduser()
     if destination.is_dir():
@@ -1192,6 +1262,7 @@ def render_case_report_pdf(
         "title": ParagraphStyle("title", **{**base, "fontName": "Helvetica-Bold", "fontSize": 20, "leading": 25}),
         "subtitle": ParagraphStyle("subtitle", **{**base, "fontSize": 11, "leading": 15, "textColor": grey}),
         "bullet": ParagraphStyle("bullet", **{**base, "leftIndent": 12, "bulletIndent": 2, "spaceAfter": 2}),
+        "exec": ParagraphStyle("exec", **{**base, "fontSize": 8.2, "leading": 10.4, "leftIndent": 10, "bulletIndent": 2, "spaceAfter": 1.5}),
     }
 
     def para(value: Any, style: str = "body", *, limit: int | None = None) -> Any:
@@ -1230,8 +1301,48 @@ def render_case_report_pdf(
     def rows_or_empty(rows: list[list[Any]], headers: Sequence[str], empty: str) -> list[list[Any]]:
         return [header(headers)] + (rows or [[para(empty, "cell")] + [para("", "cell")] * (len(headers) - 1)])
 
-    # Copertina
-    story.append(para("RAPPORTO DI CASO — osintr", "title"))
+    # Prima pagina: sintesi esecutiva limitata (una pagina logica).
+    executive = _mapping(report.get("executive")) or build_executive_summary(report)
+    story.append(para(t(lang, "executive_title"), "title"))
+    story.append(Spacer(1, 3))
+    story.append(para(executive.get("headline") or "Giudizio non disponibile", "subtitle"))
+    scope = _mapping(executive.get("scope"))
+    story.append(para(
+        f"Caso {executive.get('case_ref') or 'n/d'} · target {scope.get('targets', 0)} "
+        f"(scansionati {scope.get('scanned', 0)}) · finding {scope.get('findings', 0)} · "
+        f"correlazioni {scope.get('correlations', 0)} · eventi timeline {scope.get('timeline_events', 0)}",
+        "small",
+    ))
+    def _exec_section(title, items):
+        story.append(para(title, "h2"))
+        values = [str(item) for item in items if str(item).strip()]
+        if not values:
+            story.append(para(t(lang, "none_collected"), "small"))
+        for value in values[:6]:
+            story.append(para(f"- {value}", "exec", limit=230))
+    _exec_section(t(lang, "decision_basis"), _values(executive.get("decision_basis"))[:4])
+    _exec_section(t(lang, "key_evidence"), [
+        f"{i.get('code')} · {i.get('target')} · confidenza evidenza "
+        f"{_mapping(i.get('confidence')).get('score')}/100 "
+        f"({_mapping(i.get('confidence')).get('band')}) · {i.get('detail')}"
+        for i in _values(executive.get("key_evidence")) if isinstance(i, Mapping)
+    ])
+    _exec_section(t(lang, "key_links"), [
+        f"{i.get('id')}: {', '.join(str(t) for t in _values(i.get('targets')))} — {i.get('reading')}"
+        for i in _values(executive.get("key_links")) if isinstance(i, Mapping)
+    ])
+    _exec_section(t(lang, "timeline_key"), [
+        f"{i.get('display_date')} ({i.get('precision')}, {i.get('date_confidence')}): "
+        f"{i.get('label')} · {i.get('target')}"
+        for i in _values(executive.get("timeline_key")) if isinstance(i, Mapping)
+    ])
+    _exec_section(t(lang, "uncertainties"), _values(executive.get("uncertainties"))[:5])
+    _exec_section(t(lang, "next_checks"), _values(executive.get("next_checks"))[:5])
+    story.append(para(" ".join(str(x) for x in _values(executive.get("limits"))), "small"))
+    story.append(PageBreak())
+
+    # Copertina dettagliata
+    story.append(para(t(lang, "case_title_pdf"), "title"))
     story.append(Spacer(1, 3))
     story.append(para(cover.get("title") or "Rapporto di caso", "subtitle"))
     story.append(Spacer(1, 10))
@@ -1251,32 +1362,32 @@ def render_case_report_pdf(
     story.append(Spacer(1, 6))
     network = _mapping(summary.get("network_verdict"))
     if network:
-        story.append(para(f"Verdetto di rete (dai dati sorgente): {network.get('verdict')}" + (f" ({network.get('score')})" if network.get("score") is not None else ""), "body"))
+        story.append(para(f"{t(lang, 'network_verdict')}: {verdict_label(network.get('verdict'), lang)}" + (f" ({network.get('score')})" if network.get("score") is not None else ""), "body"))
         for reason in _values(network.get("reasons")):
             story.append(para(f"- {reason}", "bullet"))
     else:
         story.append(para(summary.get("note") or "", "body"))
-    counts = ", ".join(f"{k}: {v}" for k, v in _mapping(summary.get("counts")).items())
-    story.append(para(f"Verdetti per target: {counts or 'nessuno'}.", "body"))
+    counts = ", ".join(f"{verdict_label(k, lang)}: {v}" for k, v in _mapping(summary.get("counts")).items())
+    story.append(para(f"{t(lang, 'verdicts_by_target')}: {counts or t(lang, 'no_verdicts')}. " + t(lang, "data_language_note"), "body"))
     if cover.get("case_notes"):
         story.append(Spacer(1, 4))
         story.append(para(cover.get("case_notes"), "small"))
     story.append(PageBreak())
 
-    h1("Target e verdetti")
+    h1(t(lang, "targets_verdicts"))
     rows = []
     for row in _values(report.get("targets")):
         if isinstance(row, Mapping):
             rows.append([
                 para(row.get("target"), "cell", limit=300),
                 para(row.get("type"), "cell"),
-                para((row.get("verdict") or "non scansionato") + (f" ({row.get('score')})" if row.get("score") is not None else ""), "cell"),
+                para((verdict_label(row.get("verdict"), lang) or t(lang, "not_scanned")) + (f" ({row.get('score')})" if row.get("score") is not None else ""), "cell"),
                 para("; ".join(str(r) for r in _values(row.get("reasons"))) or "—", "cell", limit=900),
                 para(row.get("scanned_at") or "—", "cell"),
             ])
     story.append(table(rows_or_empty(rows, ["Target", "Tipo", "Verdetto", "Ragioni", "Scansione"], "Nessun target nel caso/report."), [38 * mm, 22 * mm, 30 * mm, 55 * mm, 25 * mm]))
 
-    h1("Correlazioni (identificatori condivisi)")
+    h1(t(lang, "correlations"))
     story.append(para("Un identificatore condiviso è un collegamento da verificare, non prova di stesso proprietario."))
     story.append(Spacer(1, 3))
     rows = []
@@ -1291,11 +1402,27 @@ def render_case_report_pdf(
                 para(item.get("value"), "mono", limit=300),
                 para(item.get("strength") or "non dichiarata", "cell"),
                 para(", ".join(str(t) for t in _values(item.get("targets"))), "cell", limit=400),
-                para(provenance or item.get("reason") or "—", "cell", limit=600),
+                para(
+                    f"{provenance or item.get('reason') or '—'} · {item.get('entity_status') or ''} · "
+                    f"confidenza evidenza {_mapping(item.get('evidence_confidence')).get('score', 'n/d')}/100",
+                    "cell", limit=700,
+                ),
             ])
     story.append(table(rows_or_empty(rows, ["Tipo", "Valore", "Forza", "Target", "Provenienza / motivo"], "Nessuna correlazione tra target nei dati raccolti."), [32 * mm, 42 * mm, 20 * mm, 36 * mm, 40 * mm]))
 
-    h1("Analitica del grafo")
+    h1(t(lang, "entity_resolution"))
+    story.append(para("Componenti collegate dai soli identificatori dichiarati: identita', proprieta' e controllo comune non sono attribuiti."))
+    entities = [e for e in _values(report.get("entity_resolution")) if isinstance(e, Mapping)]
+    if not entities:
+        story.append(para("Nessuna componente collegata nei dati raccolti.", "small"))
+    for entity in entities[:50]:
+        story.append(para(
+            f"- {entity.get('id')}: {', '.join(str(t) for t in _values(entity.get('targets')))} — "
+            f"{entity.get('reading')} · stati: {entity.get('status_counts')}",
+            "bullet", limit=900,
+        ))
+
+    h1(t(lang, "graph_analytics"))
     story.append(para(
         f"Nodi {analytics.get('node_count', 0)}, archi {analytics.get('edge_count', 0)}, "
         f"componenti {analytics.get('component_count', 0)}, cluster {analytics.get('cluster_count', 0)} "
@@ -1306,7 +1433,7 @@ def render_case_report_pdf(
     rows = [
         [para(item.get("label"), "cell", limit=300), para(item.get("type"), "cell"),
          para(item.get("degree"), "cell"), para(item.get("betweenness"), "cell"),
-         para(item.get("closeness"), "cell"), para(item.get("verdict") or "—", "cell")]
+         para(item.get("closeness"), "cell"), para(verdict_label(item.get("verdict"), lang) or "—", "cell")]
         for item in _values(analytics.get("top_central")) if isinstance(item, Mapping)
     ]
     story.append(table(rows_or_empty(rows, ["Nodo", "Tipo", "Degree", "Betweenness", "Closeness", "Verdetto"], "Grafo vuoto o senza nodi analizzabili."), [55 * mm, 30 * mm, 18 * mm, 25 * mm, 22 * mm, 20 * mm]))
@@ -1328,28 +1455,29 @@ def render_case_report_pdf(
                 "bullet", limit=1200,
             ))
 
-    h1("Timeline (solo date da evidenze/eventi caso)")
+    h1(t(lang, "timeline"))
     rows = [
-        [para(item.get("date"), "cell"), para(item.get("label"), "cell", limit=600),
-         para(item.get("target"), "cell", limit=200), para(item.get("source"), "cell"),
-         para(item.get("confidence"), "cell")]
+        [para(item.get("display_date") or item.get("date"), "cell"), para(item.get("label"), "cell", limit=600),
+         para(item.get("target"), "cell", limit=200), para(item.get("source"), "cell", limit=300),
+         para(f"{item.get('precision') or ''} · {item.get('date_confidence') or item.get('confidence') or ''}", "cell")]
         for item in _values(report.get("timeline")) if isinstance(item, Mapping)
     ]
     story.append(table(rows_or_empty(rows, ["Data", "Evento", "Target", "Fonte", "Confidenza"], "Nessun evento datato da evidenze."), [28 * mm, 72 * mm, 32 * mm, 22 * mm, 16 * mm]))
 
-    h1("Finding")
+    h1(t(lang, "findings"))
     rows = [
         [para(item.get("target"), "cell", limit=200), para(item.get("code"), "mono"),
          para(item.get("severity"), "cell"),
          para(item.get("points") if item.get("points") is not None else "", "cell"),
-         para(item.get("detail"), "cell", limit=700), para(item.get("source"), "cell")]
+         para(item.get("detail"), "cell", limit=700),
+         para(f"{item.get('source') or ''} · conf. {_mapping(item.get('evidence_confidence')).get('score', 'n/d')}/100", "cell", limit=300)]
         for item in _values(report.get("findings")) if isinstance(item, Mapping)
     ]
     story.append(table(rows_or_empty(rows, ["Target", "Codice", "Severità", "Punti", "Dettaglio", "Fonte"], "Nessun finding nei dati raccolti."), [30 * mm, 34 * mm, 18 * mm, 13 * mm, 53 * mm, 22 * mm]))
     if int(report.get("findings_total") or 0) > len(rows):
         story.append(para(f"Mostrati {len(rows)} finding su {report.get('findings_total')}: elenco completo nei dati sorgente.", "small"))
 
-    h1("Fonti, errori e copertura")
+    h1(t(lang, "sources_coverage"))
     h2("Copertura per target")
     rows = []
     for item in _values(report.get("coverage")):
@@ -1378,7 +1506,7 @@ def render_case_report_pdf(
     ]
     story.append(table(rows_or_empty(rows, ["Target", "Fonte", "Errore"], "Nessun errore di fonte registrato."), [38 * mm, 42 * mm, 90 * mm]))
 
-    h1("Evidenze e hash")
+    h1(t(lang, "evidence_hash"))
     story.append(para("Gli hash provano l'integrità dei file dal momento della raccolta: non provano da soli l'autenticità della fonte né l'identità dell'operatore."))
     story.append(Spacer(1, 3))
     evidence = [i for i in _values(report.get("evidence")) if isinstance(i, Mapping)]
@@ -1419,7 +1547,7 @@ def render_case_report_pdf(
         ai_text = json.dumps(report["ai"], indent=2, ensure_ascii=False, default=str)
         story.append(para(ai_text, "mono", limit=6000))
 
-    h1("Limiti e metodo")
+    h1(t(lang, "limits_method"))
     for limit in _values(report.get("limits")):
         story.append(para(f"- {limit}", "bullet"))
     notes = _values(report.get("notes"))
@@ -1446,7 +1574,7 @@ def render_case_report_pdf(
                 self.setFont("Helvetica", 7.5)
                 self.setFillColor(grey)
                 self.drawString(20 * mm, 12 * mm, f"osintr — rapporto di caso {case_label} (offline)")
-                self.drawRightString(190 * mm, 12 * mm, f"Pagina {self._pageNumber} di {total}")
+                self.drawRightString(190 * mm, 12 * mm, f"{t(lang, 'page')} {self._pageNumber} {t(lang, 'of')} {total}")
                 super().showPage()
             super().save()
 
@@ -1492,12 +1620,13 @@ def write_case_report(
 
     if not html_path and not pdf_path:
         raise ValueError("indicare almeno html_path o pdf_path per il report caso")
+    lang = normalize_lang(kwargs.pop("lang", "it"))
     normalised = _ensure_data(data, kwargs)
     result: dict[str, Any] = {}
     if pdf_path:
-        result["pdf"] = render_case_report_pdf(normalised, pdf_path)
+        result["pdf"] = render_case_report_pdf(normalised, pdf_path, lang=lang)
     if html_path:
-        result["html"] = write_case_report_html(normalised, html_path)
+        result["html"] = write_case_report_html(normalised, html_path, lang=lang)
     return result
 
 
@@ -1517,8 +1646,9 @@ def generate_case_report(
     Senza percorsi restituisce solo i dati normalizzati.
     """
 
+    lang = normalize_lang(kwargs.pop("lang", "it"))
     data = build_case_report_data(case, reports, **kwargs)
     result: dict[str, Any] = {"data": data}
     if html_path or pdf_path:
-        result.update(write_case_report(data, html_path=html_path, pdf_path=pdf_path))
+        result.update(write_case_report(data, html_path=html_path, pdf_path=pdf_path, lang=lang))
     return result

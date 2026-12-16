@@ -1,4 +1,4 @@
-"""Registri imprese nazionali gratuiti (FR, NO, FI, CZ, PL; CH dormiente).
+"""Registri imprese nazionali gratuiti (FR, NO, FI, CZ, PL, EE; CH dormiente).
 
 Adapter verso le API pubbliche *ufficiali* di cinque registri europei,
 verificate dal vivo il 2026-12-14 con una richiesta innocua ciascuna
@@ -21,6 +21,20 @@ inesistente. Tutte hanno risposto senza chiave e senza account:
   numero KRS (``OdpisAktualny``); l'API non offre ricerca per nome,
   quindi per nome si risponde ``skipped`` con il rimando alla ricerca
   manuale ufficiale, senza inventare risultati.
+
+* EE - e-Business Register (RIK): servizio pubblico di ricerca
+  ``GET /eng/api/autocomplete?q=...`` senza chiave, verificato dal
+  vivo il 2026-12-15 per nome, codice registro esatto e query vuota.
+  E' il servizio di ricerca del portale, non l'API contrattuale:
+  nessun SLA documentato, solo dati base e le entita' cancellate
+  non vengono restituite; dichiarato nelle limitazioni.
+
+Audit 2026-12-15 di altre fonti gratuite: Lituania (JAR/data.gov.lt)
+ha risposto HTTP 500 e Slovacchia (RPO) HTTP 503 alla verifica dal
+vivo, quindi NON integrate finche' non rispondono; Danimarca CVR,
+Irlanda CRO, Svezia Bolagsverket e Croazia richiedono credenziali/
+registrazione gratuita, Estonia API completa richiede contratto:
+restano fuori finche' non ci sono credenziali dell'utente.
 
 La Svizzera (CH, ZefixPublicREST) e' dichiarata ma dormiente: dal vivo
 ha risposto HTTP 401 senza credenziali. Le credenziali sono gratuite
@@ -289,6 +303,41 @@ COUNTRY_REGISTRIES: dict[str, CountryRegistrySpec] = {
         live_verified_on=LIVE_VERIFIED_ON,
         live_note="HTTP 200 senza chiave per KRS noto (registro P); 404 per numero inesistente",
     ),
+    "EE": CountryRegistrySpec(
+        country="EE",
+        country_name_it="Estonia",
+        source_id="ee_ariregister",
+        registry_name="e-Business Register (Ariregister)",
+        publisher="RIK - Centre of Registers and Information Systems",
+        api_base_url="https://ariregister.rik.ee/eng/api",
+        registry_url="https://ariregister.rik.ee/eng",
+        documentation_url="https://avaandmed.ariregister.rik.ee/en",
+        regulator_name="Finantsinspektsioon - warnings",
+        regulator_url="https://www.fi.ee/en",
+        identifier_label="codice registro (registrikood, 8 cifre)",
+        auth="nessuna (servizio pubblico di ricerca del portale)",
+        requires_credentials=False,
+        name_search=True,
+        rate_limit_note=(
+            "nessun limite pubblicato per il servizio di ricerca; "
+            "uso prudente, possibili limiti anti-abuso"
+        ),
+        license_note="dati pubblici del registro; open data RIK CC BY 4.0",
+        limitations=(
+            "servizio di ricerca pubblico del portale, non l'API "
+            "contrattuale RIK: nessun SLA documentato",
+            "solo dati base: niente organi, soci, attivita' o bilanci",
+            "le entita' cancellate dal registro non vengono restituite: "
+            "zero risultati non prova che non siano mai esistite",
+            "forma giuridica e stato sono codici del registro; solo "
+            "R (registrata) viene normalizzato, gli altri restano grezzi",
+        ),
+        live_verified_on="2026-12-15",
+        live_note=(
+            "HTTP 200 senza chiave per nome e codice esatto; "
+            "lista vuota per codice/nome inesistente"
+        ),
+    ),
     "CH": CountryRegistrySpec(
         country="CH",
         country_name_it="Svizzera",
@@ -451,6 +500,13 @@ def normalize_identifier(country: str, value: str) -> str:
                 "numer KRS non valido: attese al massimo 10 cifre"
             )
         return digits.zfill(10)
+    if code == "EE":
+        digits = _digits(raw.removeprefix("EE"))
+        if len(digits) != 8:
+            raise IdentifierError(
+                "codice registro EE non valido: attese 8 cifre"
+            )
+        return digits
     if code == "CH":
         digits = _digits(raw)
         if not raw.startswith("CHE") or len(digits) != 9:
@@ -1015,6 +1071,45 @@ def _parse_ch(spec: CountryRegistrySpec, item: Mapping[str, Any]) -> dict[str, A
 # ---------------------------------------------------------------------------
 
 
+def _parse_ee(spec: CountryRegistrySpec, item: Mapping[str, Any]) -> dict[str, Any]:
+    status = _text(item.get("status"))
+    reg_code = _text(item.get("reg_code"))
+    if reg_code.isdigit():
+        reg_code = reg_code.zfill(8)
+    historical = item.get("historical_names")
+    alternatives = (
+        [_text(name) for name in historical if _text(name)]
+        if isinstance(historical, list) else []
+    )
+    return _entity(
+        spec,
+        name=_text(item.get("name")),
+        alternative_names=alternatives,
+        identifier_type="codice_registro_ee",
+        identifier_value=reg_code,
+        legal_form=_text(item.get("legal_form")),
+        status_raw=status,
+        status_normalized="attivo" if status == "R" else "sconosciuto",
+        status_note=(
+            "R = entita' registrata nel servizio di ricerca RIK"
+            if status == "R" else
+            "codice stato non interpretato senza tabella ufficiale"
+        ),
+        address_text=_join(
+            [item.get("legal_address"), item.get("zip_code")]
+        ),
+        address_parts={
+            "via": _text(item.get("legal_address")),
+            "cap": _text(item.get("zip_code")),
+            "paese": "EE",
+        },
+        extra={
+            "url_scheda": _text(item.get("url")),
+            "company_id": item.get("company_id"),
+        },
+    )
+
+
 @dataclass
 class CountryRegistriesConfig:
     """Impostazioni; le credenziali CH sono solo quelle del chiamante."""
@@ -1256,6 +1351,7 @@ class CountryRegistriesSource:
             "FI": self._lookup_fi,
             "CZ": self._lookup_cz,
             "PL": self._lookup_pl,
+            "EE": self._lookup_ee,
             "CH": self._lookup_ch,
         }[spec.country]
         if spec.country == "PL":
@@ -1293,6 +1389,7 @@ class CountryRegistriesSource:
             "NO": self._search_no,
             "FI": self._search_fi,
             "CZ": self._search_cz,
+            "EE": self._search_ee,
             "CH": self._search_ch,
         }[spec.country]
         return handler(spec, value, self._limit(limit))  # type: ignore[operator]
@@ -1645,6 +1742,68 @@ class CountryRegistriesSource:
                 f"({', '.join(registers)}); le ditte individuali sono "
                 "in CEIDG, non in KRS"
             ],
+        )
+
+    # -- EE -------------------------------------------------------------
+    def _ee_query(
+        self, spec: CountryRegistrySpec, query: str
+    ) -> tuple[list[dict[str, Any]], str, SourceResult | None]:
+        url = f"{spec.api_base_url}/autocomplete?" + urllib.parse.urlencode(
+            {"q": query}
+        )
+        payload, failure = self._get_json(spec, url)
+        if failure is not None:
+            return [], url, failure
+        if (
+            not isinstance(payload, Mapping)
+            or str(payload.get("status") or "").upper() != "OK"
+            or not isinstance(payload.get("data"), list)
+        ):
+            return [], url, error_result(
+                spec.source_id,
+                "e-Business Register EE: formato risposta inatteso "
+                "(data assente); verifica manuale sul registro",
+                metadata={"paese": "EE", "url_richiesta": url},
+            )
+        entities = [
+            _parse_ee(spec, item)
+            for item in payload["data"]
+            if isinstance(item, Mapping)
+        ]
+        return entities, url, None
+
+    def _lookup_ee(
+        self, spec: CountryRegistrySpec, code: str
+    ) -> SourceResult[dict[str, Any]]:
+        entities, url, failure = self._ee_query(spec, code)
+        if failure is not None:
+            return failure
+        # Il servizio e' una ricerca: la scheda vale solo se il codice
+        # corrisponde esattamente, mai per ordine di lista.
+        exact = [
+            entity for entity in entities
+            if entity["identificativo"]["valore"] == code
+        ]
+        return self._envelope(
+            spec, query_type="identificativo", query_value=code,
+            entities=exact, total=len(exact), request_url=url,
+        )
+
+    def _search_ee(
+        self, spec: CountryRegistrySpec, name: str, limit: int
+    ) -> SourceResult[dict[str, Any]]:
+        entities, url, failure = self._ee_query(spec, name)
+        if failure is not None:
+            return failure
+        return self._envelope(
+            spec, query_type="nome", query_value=name,
+            entities=entities[:limit],
+            total=len(entities) if len(entities) > limit else None,
+            request_url=url,
+            warnings=(
+                "il servizio restituisce al massimo una pagina di "
+                "candidati: il totale del registro non e' dichiarato",
+            ),
         )
 
     # -- CH (dormiente senza credenziali) --------------------------------

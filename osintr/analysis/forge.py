@@ -546,7 +546,10 @@ def _host_of(url: Any) -> str | None:
     text = str(url).strip()
     if "://" not in text:
         text = "//" + text
-    host = urllib.parse.urlsplit(text).hostname
+    try:
+        host = urllib.parse.urlsplit(text).hostname
+    except ValueError:
+        return None
     if not host:
         return None
     host = host.lower()
@@ -947,7 +950,10 @@ def _parse_csv(value: Any) -> tuple[list[str], list[dict[str, str]], list[str]]:
     except csv.Error:
         delimiter = "\t" if "\t" in sample.splitlines()[0] else ","
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    raw_rows = [row for row in reader if any(cell.strip() for cell in row)]
+    try:
+        raw_rows = [row for row in reader if any(cell.strip() for cell in row)]
+    except csv.Error as exc:
+        return [], [], [f"CSV non leggibile: {exc}"]
     if not raw_rows:
         return [], [], ["CSV senza righe"]
     columns = [cell.strip() for cell in raw_rows[0]]
@@ -2077,15 +2083,20 @@ def _load_history_records(
             except csv.Error:
                 delimiter = ","
         reader = csv.DictReader(io.StringIO(stripped), delimiter=delimiter)
-        if not reader.fieldnames or not any(
+        try:
+            fieldnames = reader.fieldnames
+            rows = [dict(row) for row in reader]
+        except csv.Error as exc:
+            raise ValueError(f"export CSV/TSV non leggibile: {exc}") from None
+        if not fieldnames or not any(
             (name or "").strip().lower() in _HISTORY_FIELD_ALIASES["url"]
-            for name in reader.fieldnames
+            for name in fieldnames
         ):
             raise ValueError(
                 "export CSV/TSV senza colonna URL riconoscibile "
-                f"(intestazioni: {reader.fieldnames})"
+                f"(intestazioni: {fieldnames})"
             )
-        return [dict(row) for row in reader], detected, warnings
+        return rows, detected, warnings
     raise ValueError(f"format export storico non supportato: {format!r}")
 
 

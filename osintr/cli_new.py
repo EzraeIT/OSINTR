@@ -29,6 +29,8 @@ import os
 import sys
 from typing import Any, Callable, Mapping, Sequence
 
+from .cli_parser import ItalianArgumentParser
+
 NEW_COMMANDS = (
     "geo",
     "satellite",
@@ -51,6 +53,7 @@ NEW_COMMANDS = (
     "doctor-live",
     "forge",
     "identity",
+    "backup",
 )
 
 
@@ -1771,10 +1774,129 @@ def _record_forensics_case(ref: str, kind: str, path: str, result: Mapping[str, 
 # ---------------------------------------------------------------------------
 
 
+def _backup_passphrase(*, confirm: bool = False) -> str | None:
+    env_value = os.environ.get("OSINTR_BACKUP_PASSPHRASE")
+    if env_value:
+        return env_value
+    if not sys.stdin.isatty():
+        return None
+    import getpass
+
+    value = getpass.getpass("Passphrase backup (non viene salvata): ")
+    if confirm:
+        again = getpass.getpass("Ripeti passphrase backup: ")
+        if value != again:
+            raise ValueError("passphrase backup non coincidenti")
+    return value or None
+
+
+def cmd_backup(args: Any) -> int:
+    from datetime import datetime, timezone
+
+    from .persistence.backup import BackupError, create_backup, restore_backup, verify_backup
+
+    action = args.action
+    try:
+        if action == "create":
+            output = args.output or (
+                "osintr-backup-"
+                + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                + ".zip"
+            )
+            passphrase = (
+                _backup_passphrase(confirm=True) if args.include_secrets else None
+            )
+            result = create_backup(
+                output,
+                config_dir=args.config_dir,
+                cases_db=args.cases_db,
+                include_secrets=args.include_secrets,
+                passphrase=passphrase,
+                overwrite=args.overwrite,
+            )
+        elif action == "verify":
+            passphrase = _backup_passphrase() if args.check_secrets else None
+            result = verify_backup(
+                args.archive, passphrase=passphrase, check_secrets=args.check_secrets
+            )
+        elif action == "restore":
+            # Prima verifica senza segreti: prompt solo se davvero cifrati.
+            summary = verify_backup(args.archive)
+            passphrase = (
+                _backup_passphrase()
+                if summary.get("secret_config_keys_encrypted")
+                else None
+            )
+            result = restore_backup(
+                args.archive,
+                config_dir=args.config_dir,
+                cases_db=args.cases_db,
+                passphrase=passphrase,
+                overwrite=args.overwrite,
+            )
+        else:
+            return _err(f"azione backup non valida: {action}")
+    except BackupError as exc:
+        return _err(str(exc))
+    except (EOFError, KeyboardInterrupt):
+        return _err("backup interrotto: passphrase non inserita")
+    except ValueError as exc:
+        return _err(str(exc))
+    except OSError as exc:
+        return _file_err(f"backup non riuscito: {exc}")
+    _emit(result)
+    return 0
+
+
+def _safe_report_obj(value: Any) -> Any:
+    """Redazione report: pattern generici + valori chiave noti esatti.
+
+    Le note caso possono contenere una chiave incollata senza etichetta:
+    il solo pattern ``NOME_API_KEY=...`` non basta. I valori noti vengono
+    letti localmente e mai stampati; stringhe lunghe non vengono troncate.
+    """
+
+    from .analysis.graph_model import redact_obj
+    from .config import CONFIG_KEYS, Config
+
+    safe = redact_obj(value, limit=100_000)
+    try:
+        config = Config()
+        values = {
+            cleaned
+            for name, _desc, _url in CONFIG_KEYS
+            if (raw := config.api_key(name))
+            for cleaned in (raw, "".join(raw.split()))
+            if len(cleaned) >= 8
+        }
+    except Exception:
+        values = set()
+    if not values:
+        return safe
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, Mapping):
+            return {str(k): walk(v) for k, v in item.items()}
+        if isinstance(item, list):
+            return [walk(v) for v in item]
+        if isinstance(item, str):
+            out = item
+            for secret in sorted(values, key=len, reverse=True):
+                out = out.replace(secret, "[redatto]")
+            return out
+        return item
+
+    return walk(safe)
+
+
 def cmd_case_list(args: Any) -> int:
     from .persistence.cases import CaseStore
 
-    _emit({"casi": CaseStore().list_cases()})
+    try:
+        cases = CaseStore().list_cases(status=getattr(args, "status", None))
+    except ValueError as exc:
+        return _err(str(exc))
+    _emit(_safe_report_obj({"casi": cases}))
     return 0
 
 
@@ -1785,17 +1907,52 @@ def cmd_case_show(args: Any) -> int:
     if case is None:
         return _err(f"caso non trovato: {args.ref} (vedi osintr case list)")
     if args.format == "markdown":
-        code = _write_output(args.output, case_to_markdown(case))
+        code = _write_output(args.output, case_to_markdown(_safe_report_obj(case)))
         return code if code is not None else 0
-    _emit(case)
+    _emit(_safe_report_obj(case))
     return 0
 
 
 def cmd_case_create(args: Any) -> int:
     from .persistence.cases import CaseStore
 
-    case = CaseStore().ensure_case(args.ref, title=args.title or "", notes=args.notes or "")
-    _emit(case)
+    try:
+        case = CaseStore().ensure_case(
+            args.ref, title=args.title or "", notes=args.notes or "",
+            status=getattr(args, "status", None),
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    _emit(_safe_report_obj(case))
+    return 0
+
+
+def cmd_case_note(args: Any, kind: str = "nota") -> int:
+    from .persistence.cases import CaseStore
+
+    try:
+        note = CaseStore().add_note(
+            args.ref, args.text, kind=kind,
+            rationale=getattr(args, "motivo", None) or "",
+            author=getattr(args, "author", None) or "",
+            target=getattr(args, "target", None) or "",
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    _emit(_safe_report_obj({"caso": args.ref.strip(), kind: note}))
+    return 0
+
+
+def cmd_case_status(args: Any) -> int:
+    from .persistence.cases import CaseStore
+
+    try:
+        case = CaseStore().set_status(args.ref, args.status)
+    except ValueError as exc:
+        return _err(str(exc))
+    if case is None:
+        return _err(f"caso non trovato: {args.ref} (vedi osintr case list)")
+    _emit({"caso": case["ref"], "stato": case.get("status")})
     return 0
 
 
@@ -1828,7 +1985,7 @@ def cmd_case_export(args: Any) -> int:
     case = store.show_case(args.ref)
     if case is None:
         return _err(f"caso non trovato: {args.ref} (vedi osintr case list)")
-    if args.format in {"html", "stix", "misp", "csv", "jsonl"}:
+    if args.format in {"html", "stix", "misp", "csv", "jsonl", "graphml"}:  # json resta caso, ma sempre redatto
         from .analysis.graph_model import model_from_case
         from .analysis.interop_export import render_export
 
@@ -1853,23 +2010,28 @@ def cmd_case_export(args: Any) -> int:
             if isinstance(report, Mapping) and isinstance(report.get("timeline"), list):
                 timelines.append(report["timeline"])
     case["timeline"] = merge_timelines(*timelines)
+    from .analysis.graph_model import redact_text
+
+    safe_case = _safe_report_obj(case)
     if args.format == "markdown":
-        text = case_to_markdown(case) + "\n" + timeline_to_markdown(
-            case["timeline"], title=f"Timeline caso {args.ref}"
+        text = case_to_markdown(safe_case) + "\n" + timeline_to_markdown(
+            safe_case["timeline"],
+            title=f"Timeline caso {redact_text(args.ref, limit=200)}",
         )
         code = _write_output(args.output, text)
         return code if code is not None else 0
     if args.output:
         code = _write_output(
-            args.output, json.dumps(case, indent=2, ensure_ascii=False, default=str)
+            args.output,
+            json.dumps(safe_case, indent=2, ensure_ascii=False, default=str),
         )
         return code if code is not None else 0
-    _emit(case)
+    _emit(safe_case)
     return 0
 
 
 def cmd_export(args: Any, fmt: str) -> int:
-    """Export offline da report/pivot/caso salvati: html|stix|misp|csv|jsonl."""
+    """Export offline da report/pivot/caso: html|stix|misp|csv|json|jsonl|graphml."""
 
     from .analysis.graph_model import (
         detect_and_build,
@@ -2010,7 +2172,7 @@ def cmd_case_compare(args: Any) -> int:
     case = CaseStore().show_case(args.ref)
     if case is None:
         return _err(f"caso non trovato: {args.ref} (vedi osintr case list)")
-    comparison = compare_case_scans(case)
+    comparison = _safe_report_obj(compare_case_scans(case))
     if args.format == "text":
         code = _write_output(args.output, render_case_compare(comparison))
         return code if code is not None else 0
@@ -2200,7 +2362,7 @@ def cmd_case_report(args: Any) -> int:
     if case is None: return _err(f"caso non trovato: {args.ref} (vedi osintr case list)")
     if not args.html and not args.pdf: return _err("specifica --html FILE e/o --pdf FILE")
     try:
-        result=generate_case_report(case,_case_reports(case),html_path=args.html,pdf_path=args.pdf,case_ref=args.ref,analyst=args.analyst or "",title=args.title or "")
+        result=generate_case_report(_safe_report_obj(case),_safe_report_obj(_case_reports(case)),html_path=args.html,pdf_path=args.pdf,case_ref=args.ref,analyst=args.analyst or "",title=args.title or "",lang=getattr(args,"lang","it"))
     except CaseReportError as exc:
         return _file_err(str(exc))
     _emit({k:v for k,v in result.items() if k!="data"}); return 0
@@ -2255,14 +2417,26 @@ def cmd_doctor_live(args: Any) -> int:
 def cmd_plugins(args: Any) -> int:
     from .plugins import discover_plugins, read_enable_list, save_enable_list
     enabled = list(read_enable_list())
+    discovery = discover_plugins(args.plugin_dir or (), enabled=enabled)
     if args.action in {"enable", "disable"}:
         if not args.name:
             return _err("specifica nome plugin")
-        if args.action == "enable" and args.name not in enabled: enabled.append(args.name)
+        if args.action == "enable":
+            # Abilitare un nome non scoperto lascerebbe un consenso
+            # dormiente per un futuro plugin con quel nome.
+            plugin = discovery.by_name(args.name)
+            if plugin is None:
+                return _err(f"plugin {args.name} non trovato: non abilitato (controlla nome e --plugin-dir)")
+            if args.name not in enabled: enabled.append(args.name)
         if args.action == "disable": enabled = [x for x in enabled if x != args.name]
         save_enable_list(enabled)
-    discovery = discover_plugins(args.plugin_dir or (), enabled=enabled)
-    _emit({"plugins": [x.to_dict() for x in discovery.plugins], "errors": list(discovery.errors), "enabled": enabled, "default": "disabled", "sandbox": "subprocess+audit hook, non sandbox OS completa"})
+        discovery = discover_plugins(args.plugin_dir or (), enabled=enabled)
+    sensitive = [
+        {"plugin": x.name, "permissions": list(x.manifest.permissions)}
+        for x in discovery.plugins
+        if x.enabled and {"network", "filesystem"} & set(x.manifest.permissions)
+    ]
+    _emit({"plugins": [x.to_dict() for x in discovery.plugins], "errors": list(discovery.errors), "enabled": enabled, "default": "disabled", "sandbox": "subprocess+audit hook, non sandbox OS completa", "permessi_sensibili_abilitati": sensitive, "nota_permessi": "network/filesystem dichiarati non sono concessi automaticamente: servono --allow-plugin-network/--allow-plugin-filesystem per singola scansione"})
     return 0
 
 # ---------------------------------------------------------------------------
@@ -2409,7 +2583,7 @@ def cmd_workflow_schedule(args: Any) -> int:
 
 
 def build_new_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = ItalianArgumentParser(
         prog="osintr",
         description="Sottocomandi GeoSintr: geospaziale, satellite, radio, "
         "movimenti, timeline, dataset, threat intel, social pubblico, "
@@ -2741,7 +2915,7 @@ ESEMPI D'USO:
     p.add_argument("query", help="dominio o ragione sociale da cercare")
     p.set_defaults(fn=lambda a: _run(cmd_threat_regulators, a))
     p = th.add_parser("portugal", help="Registro societario portoghese per NIF 9 cifre (eInforma, senza chiave; non e' la certidao ufficiale)")
-    p.add_argument("nif", help="NIF portoghese di 9 cifre (es. 500000000)")
+    p.add_argument("nif", help="NIF portoghese di 9 cifre (es. 512345678)")
     p.set_defaults(fn=lambda a: _run(cmd_threat_portugal, a))
     p = th.add_parser("icij", help="ICIJ Offshore Leaks: Panama/Pandora Papers per nome (senza chiave)")
     p.add_argument("name", help="nome di persona o societa' da cercare")
@@ -2870,12 +3044,23 @@ ESEMPI D'USO:
     # --- case (archivio casi locale, 0.11.0) ---
     cs = _group("case", "archivio casi locale SQLite (~/.osintr/cases.db)")
     p = cs.add_parser("list", help="elenca i casi registrati")
+    p.add_argument("--status", help="filtra per stato: aperto|in-corso|in-attesa|chiuso|archiviato")
     p.set_defaults(fn=lambda a: _run(cmd_case_list, a))
     p = cs.add_parser("create", help="crea/aggiorna un caso con titolo e note")
     p.add_argument("ref")
     p.add_argument("--title")
     p.add_argument("--notes")
+    p.add_argument("--status", help="aperto|in-corso|in-attesa|chiuso|archiviato")
     p.set_defaults(fn=lambda a: _run(cmd_case_create, a))
+    p = cs.add_parser("note", help="aggiungi una nota utente datata al caso")
+    p.add_argument("ref"); p.add_argument("text"); p.add_argument("--author"); p.add_argument("--target")
+    p.set_defaults(fn=lambda a: _run(lambda x: cmd_case_note(x, "nota"), a))
+    p = cs.add_parser("decide", help="registra una decisione utente con motivo")
+    p.add_argument("ref"); p.add_argument("text"); p.add_argument("--motivo"); p.add_argument("--author"); p.add_argument("--target")
+    p.set_defaults(fn=lambda a: _run(lambda x: cmd_case_note(x, "decisione"), a))
+    p = cs.add_parser("status", help="imposta stato caso: aperto|in-corso|in-attesa|chiuso|archiviato")
+    p.add_argument("ref"); p.add_argument("status")
+    p.set_defaults(fn=lambda a: _run(cmd_case_status, a))
     p = cs.add_parser("show", help="dettaglio caso: target ed eventi")
     p.add_argument("ref")
     p.add_argument("--format", choices=["json", "markdown"], default="json")
@@ -2888,7 +3073,7 @@ ESEMPI D'USO:
     p.add_argument("ref")
     p.add_argument(
         "--format",
-        choices=["json", "markdown", "html", "stix", "misp", "csv", "jsonl"],
+        choices=["json", "markdown", "html", "stix", "misp", "csv", "jsonl", "graphml"],
         default="json",
     )
     p.add_argument(
@@ -2910,7 +3095,7 @@ ESEMPI D'USO:
     p.add_argument("ref"); p.add_argument("--format", choices=["json", "text"], default="text"); _add_output_arg(p)
     p.set_defaults(fn=lambda a: _run(cmd_case_compare, a))
     p = cs.add_parser("report", help="dossier caso completo offline HTML/PDF: verdetti, correlazioni, grafo, timeline, evidenze/hash, limiti")
-    p.add_argument("ref"); p.add_argument("--html", metavar="FILE"); p.add_argument("--pdf", metavar="FILE"); p.add_argument("--analyst"); p.add_argument("--title")
+    p.add_argument("ref"); p.add_argument("--html", metavar="FILE"); p.add_argument("--pdf", metavar="FILE"); p.add_argument("--analyst"); p.add_argument("--title"); p.add_argument("--lang", choices=["it","en"], default="it", help="lingua etichette report (dati sorgente invariati)")
     p.set_defaults(fn=lambda a: _run(cmd_case_report, a))
 
     # --- watch (diff manuale tra scansioni, 0.11.0) ---
@@ -2952,9 +3137,9 @@ ESEMPI D'USO:
         p.set_defaults(fn=lambda a: _run(cmd_plugins, a), action=action)
 
 
-    rg = _group("registries", "registri societari paesi fonti ufficiali gratuite + regolatori (FR/NO/FI/CZ/PL live, CH dormiente senza credenziali)")
+    rg = _group("registries", "registri societari paesi fonti ufficiali gratuite + regolatori (FR/NO/FI/CZ/PL/EE live, CH dormiente senza credenziali)")
     p=rg.add_parser("list",help="paesi/fonti/regolatori/limiti"); p.set_defaults(fn=lambda a:_run(cmd_registries,a),action="list")
-    p=rg.add_parser("search",help="ricerca nome o identificativo in registro ufficiale"); p.add_argument("--country",required=True,help="FR|NO|FI|CZ|PL|CH"); p.add_argument("query",nargs="?"); p.add_argument("--id",dest="identifier"); p.add_argument("--limit",type=int); p.add_argument("--register",choices=["P","S"],help="PL KRS: P imprese, S associazioni"); p.set_defaults(fn=lambda a:_run(cmd_registries,a),action="search")
+    p=rg.add_parser("search",help="ricerca nome o identificativo in registro ufficiale"); p.add_argument("--country",required=True,help="FR|NO|FI|CZ|PL|EE|CH"); p.add_argument("query",nargs="?"); p.add_argument("--id",dest="identifier"); p.add_argument("--limit",type=int); p.add_argument("--register",choices=["P","S"],help="PL KRS: P imprese, S associazioni"); p.set_defaults(fn=lambda a:_run(cmd_registries,a),action="search")
 
     rd = _group("risk-datasets", "dataset locale frodi/sanzioni validato (fonti ufficiali dichiarate, nessun download automatico)")
     p=rd.add_parser("sources",help="fonti ufficiali OFAC/EU/UK/UN dichiarate"); p.set_defaults(fn=lambda a:_run(cmd_risk_datasets,a),action="sources")
@@ -2990,17 +3175,41 @@ ESEMPI D'USO:
     p=idg.add_parser("wildcard",help="doppia sonda DNS wildcard via DoH, timeout duro per sonda, nessuna enumerazione"); p.add_argument("domain"); p.add_argument("--seed",default="osintr"); p.add_argument("--timeout",type=float,default=4,help="timeout duro in secondi per ciascuna sonda (default 4)"); p.set_defaults(fn=lambda a:_run(cmd_identity,a),action="wildcard")
     p=idg.add_parser("providers",help="provider autonomi senza chiavi selezionabili per target/preset"); p.add_argument("--target"); p.add_argument("--target-type"); p.add_argument("--preset"); p.add_argument("--max",type=int,default=12); p.add_argument("--only",action="append"); p.add_argument("--exclude",action="append"); p.add_argument("--no-optional-key",action="store_true"); p.add_argument("--no-local-tools",action="store_true"); p.set_defaults(fn=lambda a:_run(cmd_identity,a),action="providers")
 
+    bk = _group(
+        "backup",
+        "backup/ripristino config+casi: chiavi mai in chiaro, cifrate solo con passphrase",
+    )
+    p = bk.add_parser("create", help="crea backup config pubblica+casi; --include-secrets cifra le chiavi con passphrase")
+    p.add_argument("output", nargs="?", help="file ZIP (default osintr-backup-<data>.zip)")
+    p.add_argument("--include-secrets", action="store_true", help="includi chiavi API cifrate (passphrase prompt/env, mai argomento)")
+    p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--config-dir", help="cartella config sorgente (default ~/.osintr)")
+    p.add_argument("--cases-db", help="archivio casi sorgente (default ~/.osintr/cases.db)")
+    p.set_defaults(fn=lambda a: _run(cmd_backup, a), action="create")
+    p = bk.add_parser("verify", help="verifica manifest/hash/config/casi senza ripristinare")
+    p.add_argument("archive")
+    p.add_argument("--check-secrets", action="store_true", help="decifra in memoria per verificare passphrase (nessun valore stampato)")
+    p.set_defaults(fn=lambda a: _run(cmd_backup, a), action="verify")
+    p = bk.add_parser("restore", help="ripristina dopo validazione; --overwrite crea copie di sicurezza")
+    p.add_argument("archive")
+    p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--config-dir", help="cartella config destinazione (default ~/.osintr)")
+    p.add_argument("--cases-db", help="archivio casi destinazione (default ~/.osintr/cases.db)")
+    p.set_defaults(fn=lambda a: _run(cmd_backup, a), action="restore")
+
     # --- export grafo/interoperabili da file salvati (0.12.0) ---
     ex = _group(
         "export",
-        "grafo HTML e export STIX/MISP/CSV/JSONL da report/pivot/caso salvati (offline)",
+        "grafo HTML e export STIX/MISP/CSV/JSON/JSONL/GraphML da report/pivot/caso (offline)",
     )
     for fmt, help_text in (
         ("html", "report HTML interattivo locale, file unico offline con grafo"),
         ("stix", "bundle STIX 2.1 (identity, observed-data, indicator, relationship, report)"),
         ("misp", "evento MISP JSON con attributi tipizzati e tag TLP/verdetto"),
         ("csv", "CSV entita' (o finding/correlazioni con --csv-section)"),
+        ("json", "JSON modello grafo versionato (nodi/archi/finding/timeline)"),
         ("jsonl", "JSONL timeline/finding/entita', una riga per record"),
+        ("graphml", "GraphML nodi/archi per Gephi/yEd"),
     ):
         p = ex.add_parser(fmt, help=help_text)
         p.add_argument(

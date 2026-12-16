@@ -78,6 +78,8 @@ from __future__ import annotations
 
 import ipaddress
 import math
+import re
+import unicodedata
 from typing import Any, Mapping
 
 VERDICT_CLEAN = "PULITO"
@@ -92,6 +94,7 @@ MIN_COVERAGE_PCT_FOR_CLEAN = 0.5
 MAX_TRUST_OFFSET = 10  # fiducia pulita non cancella prove concrete
 MAX_FINDING_POINTS = 50  # cap totale finding (contributi deboli tagliati per primi)
 LEGAL_OPACITY_CAP = 25  # ENT_NO_ENTITY/pagine legali: stessa opacita'
+PLUGIN_FINDING_CAP = 15  # output plugin non verificato: mai da solo SOSPETTO forte
 # Gruppo regolatorio crypto (v0.16.0): arbitraggio/area clienti/promesse
 # sul sito e assenza CASP sono facce della STESSA condotta (offerta di
 # servizi crypto ai clienti senza autorizzazione accertata), non prove
@@ -242,10 +245,17 @@ _FINDING_CODE_POINTS: dict[str, int] = {
     # esterni sono segnali pesanti ma da soli non provano un falso.
     "EMAIL_SPOOFING_STRONG": 25,
     "EMAIL_AUTH_FAIL": 15,
+    "EMAIL_AUTH_WEAK": 3,
+    "EMAIL_DISPOSABLE": 8,
     "EMAIL_EXECUTABLE_ATTACHMENT": 20,
     "DOC_MACRO_EXTERNAL_LINKS": 25,
     "DOC_PDF_JAVASCRIPT": 20,
     "DOC_DATE_INCONSISTENT": 8,
+    "DOC_EXTERNAL_FIELDS": 20,
+    "DOC_FORMAT_MISMATCH": 8,
+    "DOC_DATE_FUTURE": 3,
+    "DOC_TOO_LARGE": 0,
+    "DOC_MANY_PARTS": 0,
     # Indirizzi e geocodifica.
     "GEO_ADDRESS_NOT_FOUND": 2,
     "GEO_COUNTRY_MISMATCH": 5,
@@ -261,6 +271,7 @@ _FINDING_CODE_POINTS: dict[str, int] = {
     "INF_BREACHED_EMAIL": 0,
     "INF_DARKWEB_HITS": 1,
     "INF_SANCTIONS_NAME": 8,
+    "ENT_SANCTION_MATCH": 8,
     # Flussi on-chain (forensic_case).
     "ONC_PASSTHROUGH_FLOW": 40,
     "ONC_ADDR_FOUND": 0,
@@ -326,10 +337,17 @@ _FINDING_LABELS: dict[str, str] = {
     "WEB_ADMIN_PANEL": "pannello admin raggiungibile",
     "EMAIL_SPOOFING_STRONG": "spoofing email probabile (auth fallita + mittente disallineato)",
     "EMAIL_AUTH_FAIL": "autenticazione email fallita (SPF/DKIM/DMARC)",
+    "EMAIL_AUTH_WEAK": "autenticazione email del dominio debole/assente (SPF/DMARC)",
+    "EMAIL_DISPOSABLE": "dominio email temporaneo noto",
     "EMAIL_EXECUTABLE_ATTACHMENT": "allegato email eseguibile",
     "DOC_MACRO_EXTERNAL_LINKS": "documento con macro e link esterni",
     "DOC_PDF_JAVASCRIPT": "JavaScript incorporato nel PDF",
     "DOC_DATE_INCONSISTENT": "date documento incoerenti (modifica prima della creazione)",
+    "DOC_EXTERNAL_FIELDS": "campi esterni/DDE nel documento (mai eseguiti)",
+    "DOC_FORMAT_MISMATCH": "estensione diversa dal contenuto reale del file",
+    "DOC_DATE_FUTURE": "data documento nel futuro (metadati da corroborare)",
+    "DOC_TOO_LARGE": "documento oltre il limite di analisi metadati",
+    "DOC_MANY_PARTS": "archivio documento con moltissime parti",
     "GEO_ADDRESS_NOT_FOUND": "indirizzo dichiarato non geocodificabile",
     "GEO_COUNTRY_MISMATCH": "indirizzo in un paese diverso da quello atteso",
     "GEO_ADDRESS_VAGUE": "indirizzo risolto solo a livello generico",
@@ -365,13 +383,22 @@ def _finding_points(item: Mapping[str, Any]) -> int:
     """Punti di rischio di un finding (0 se irrilevante).
 
     I codici noti hanno un peso fisso documentato
-    (``_FINDING_CODE_POINTS``); gli altri codici usano severita' x
-    confidenza, come prima (critical 40/25, high 25/15, medium 8,
-    low 3, info 0).
+    (``_FINDING_CODE_POINTS``), calibrato per la confidenza standard
+    del codice. Se il finding dichiara esplicitamente confidenza
+    bassa/debole, il peso scende al 40%: una prova incerta non pesa
+    come una accertata. Gli altri codici usano severita' x confidenza
+    (critical 40/25, high 25/15, medium 8, low 3, info 0).
     """
     code = str(item.get("code") or "")
     if code in _FINDING_CODE_POINTS:
         points = _FINDING_CODE_POINTS[code]
+        if code in {"INF_SANCTIONS_NAME", "ENT_SANCTION_MATCH"}:
+            params = item.get("params") if isinstance(item.get("params"), Mapping) else {}
+            dynamic = _as_int(params.get("watchlist_points"))
+            if dynamic is not None:
+                # Classificazione anti-omonimia: debole/conflitto/PEP 0,
+                # corroborata sanzioni max 30. Mai oltre il cap.
+                return min(30, max(0, dynamic))
         if code.startswith("ARCHIVED_WEB_"):
             params = item.get("params") if isinstance(item.get("params"), Mapping) else {}
             age = _as_int(item.get("age_days"))
@@ -390,9 +417,17 @@ def _finding_points(item: Mapping[str, Any]) -> int:
             else:
                 factor = 0.25
             import math as _math
-            return max(1, _math.ceil(points * factor)) if points else 0
+            points = max(1, _math.ceil(points * factor)) if points else 0
+        if points and str(item.get("confidence", "")).lower() in {"low", "weak", "bassa", "debole"}:
+            import math as _math
+            return max(1, _math.ceil(points * 0.4))
         return points
     severity = str(item.get("severity", "info")).lower()
+    if code.startswith("plugin:"):
+        # Interpretazione di un plugin opt-in, non un fatto verificato:
+        # severita'/confidenza dichiarate dal plugin non possono
+        # valere come una prova critical accertata da osintr.
+        severity = {"critical": "medium", "high": "medium"}.get(severity, severity)
     base = _FINDING_POINTS.get(severity, 0)
     if base == 0:
         return 0
@@ -656,6 +691,14 @@ def _finding_group(code: str) -> str:
     return "finding"
 
 
+def _fold_finding_text(value: Any) -> str:
+    """Chiave dedup: case/accenti/punteggiatura/spazi non creano prove nuove."""
+
+    text = unicodedata.normalize("NFKD", str(value or "").casefold())
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
 def compute_verdict(report: Mapping[str, Any]) -> dict[str, Any]:
     """Calcola il verdetto di un report gia' raccolto (nessuna rete).
 
@@ -808,7 +851,11 @@ def compute_verdict(report: Mapping[str, Any]) -> dict[str, Any]:
             "_index": index,
             "_item": item,
         }
-        exact = (code, str(item.get("title") or ""), str(item.get("detail") or ""))
+        exact = (
+            code.upper(),
+            _fold_finding_text(item.get("title")),
+            _fold_finding_text(item.get("detail")),
+        )
         if code in duplicate_reasons:
             row["counted_points"] = 0
             row["duplicate_or_cap_reason"] = duplicate_reasons[code]
@@ -840,6 +887,24 @@ def compute_verdict(report: Mapping[str, Any]) -> dict[str, Any]:
                     f"cap gruppo opacita_legale {LEGAL_OPACITY_CAP}: "
                     "soggetto giuridico/pagine legali sono la stessa "
                     "opacita', non prove indipendenti"
+                )
+                row["counted_points"] = allowed
+            remaining -= allowed
+
+    # Cap gruppo plugin: molti finding dello stesso plugin (o di piu'
+    # plugin) sono un'unica fonte non verificata, non prove indipendenti.
+    plugin_rows = [
+        r for r in finding_rows
+        if str(r["code"]).startswith("plugin:") and r["counted_points"]
+    ]
+    if sum(r["counted_points"] for r in plugin_rows) > PLUGIN_FINDING_CAP:
+        remaining = PLUGIN_FINDING_CAP
+        for row in sorted(plugin_rows, key=lambda r: (-r["raw_points"], r["_index"])):
+            allowed = max(0, min(row["counted_points"], remaining))
+            if allowed < row["counted_points"]:
+                row["duplicate_or_cap_reason"] = (
+                    f"cap gruppo plugin {PLUGIN_FINDING_CAP}: output plugin "
+                    "non verificato da osintr, una sola fonte"
                 )
                 row["counted_points"] = allowed
             remaining -= allowed
@@ -1155,24 +1220,33 @@ def compute_verdict(report: Mapping[str, Any]) -> dict[str, Any]:
     # acronimo breve da solo = debole, 0 punti.
     _icij_strong = False
     if icij:
-        import re as _re
-        def _tok(v):
-            return set(_re.findall(r"[A-Za-z0-9]+", str(v or "").upper()))
+        from .watchlist import assess_watchlist_candidate as _assess_watchlist
+
+        _target_value = report.get("target")
+        if isinstance(_target_value, Mapping):
+            _target_value = _target_value.get("value") or _target_value.get("normalized")
         _query = str(icij.get("query") or report.get("company_name")
-                     or report.get("name") or report.get("target") or "")
-        _qlong = {t for t in _tok(_query) if len(t) >= 5}
+                     or report.get("name") or _target_value or "")
         for _m in icij.get("matches") or []:
             if not isinstance(_m, Mapping):
                 continue
             if str(_m.get("type") or "").lower() == "address":
                 continue
-            if not (_m.get("match") or (
-                    isinstance(_m.get("score"), (int, float))
-                    and float(_m["score"]) >= 90)):
+            _score = _m.get("score")
+            if not (_m.get("match") is True or (
+                    isinstance(_score, (int, float))
+                    and not isinstance(_score, bool)
+                    and _score == _score and abs(_score) != float("inf")
+                    and float(_score) >= 90)):
                 continue
-            _cand = _tok(_m.get("name"))
-            if (_qlong and _qlong <= _cand) or (
-                    not _qlong and _tok(_query) == _cand):
+            _assessment = _assess_watchlist(
+                _query,
+                {"name": _m.get("name"), "category": "watchlist",
+                 "type": _m.get("type")},
+            )
+            if _assessment["classification"] in {
+                "possible", "probable", "corroborated"
+            }:
                 _icij_strong = True
                 break
     if icij and _icij_strong:
@@ -1217,11 +1291,70 @@ def compute_verdict(report: Mapping[str, Any]) -> dict[str, Any]:
     if regulators:
         non_compliant = regulators.get("non_compliant")
         authorized = regulators.get("authorized_casp")
-        if isinstance(non_compliant, list) and non_compliant:
-            first = non_compliant[0] if isinstance(non_compliant[0], Mapping) else {}
+        _regulator_rows = [
+            row for row in non_compliant if isinstance(row, Mapping)
+        ] if isinstance(non_compliant, list) else []
+        if _regulator_rows and not any(
+            isinstance(row.get("assessment"), Mapping) for row in _regulator_rows
+        ):
+            # Report salvati: riclassifica offline. Dominio esatto forte,
+            # nome generico/sottostringa debole a 0 punti.
+            from .watchlist import assess_watchlist_candidate as _assess_reg
+
+            _reg_target = report.get("target")
+            if isinstance(_reg_target, Mapping):
+                _reg_target = _reg_target.get("value") or _reg_target.get("normalized")
+            _reg_query = str(regulators.get("query") or _reg_target or "")
+            _reg_host = _reg_query.lower().removeprefix("www.").rstrip(".")
+            _recalculated = []
+            for row in _regulator_rows:
+                _website = str(row.get("website") or "").lower()
+                _assessment = _assess_reg(
+                    _reg_query,
+                    {"name": row.get("name"),
+                     "aliases": [row.get("commercial_name")],
+                     "category": "watchlist", "type": "organizzazione",
+                     "countries": [row.get("home_member_state")]},
+                    entity_type="organizzazione",
+                )
+                _legacy_matched_row = not any(
+                    row.get(key) for key in (
+                        "name", "commercial_name", "website", "lei",
+                    )
+                )
+                if _legacy_matched_row or row.get("match_basis") == "domain_exact":
+                    _assessment = {
+                        **_assessment, "classification": "corroborated",
+                        "points": 40,
+                    }
+                elif _reg_host and "." in _reg_host and _reg_host in _website:
+                    _assessment = {
+                        **_assessment, "classification": "corroborated",
+                        "points": 40,
+                    }
+                elif _assessment["classification"] in {"probable", "corroborated"}:
+                    _assessment = {**_assessment, "points": 40}
+                elif _assessment["classification"] == "possible":
+                    _assessment = {**_assessment, "points": 20}
+                _recalculated.append({**row, "assessment": _assessment})
+            _regulator_rows = _recalculated
+        _regulator_points = max(
+            (
+                int((row.get("assessment") or {}).get("points") or 0)
+                if isinstance(row.get("assessment"), Mapping) else 0
+                for row in _regulator_rows
+            ),
+            default=0,
+        )
+        if _regulator_rows and _regulator_points:
+            first = max(
+                _regulator_rows,
+                key=lambda row: int((row.get("assessment") or {}).get("points") or 0)
+                if isinstance(row.get("assessment"), Mapping) else 0,
+            )
             add_risk(
                 "regulator_warning",
-                40,
+                _regulator_points,
                 "sospetto perche': presente nel registro ESMA delle "
                 "entita' crypto non conformi"
                 + (
@@ -1233,8 +1366,38 @@ def compute_verdict(report: Mapping[str, Any]) -> dict[str, Any]:
                 + " — provvedimento di un'autorita' nazionale per "
                 "servizi senza autorizzazione",
             )
-        elif isinstance(authorized, list) and authorized:
-            first = authorized[0] if isinstance(authorized[0], Mapping) else {}
+        elif isinstance(authorized, list) and any(
+            isinstance(row, Mapping)
+            and (
+                (
+                    isinstance(row.get("assessment"), Mapping)
+                    and int(row["assessment"].get("points") or 0) > 0
+                )
+                or row.get("match_basis") == "domain_exact"
+                or not any(
+                    row.get(key) for key in (
+                        "name", "commercial_name", "website", "lei",
+                    )
+                )
+            )
+            for row in authorized
+        ):
+            first = next(
+                row for row in authorized
+                if isinstance(row, Mapping)
+                and (
+                    (
+                        isinstance(row.get("assessment"), Mapping)
+                        and int(row["assessment"].get("points") or 0) > 0
+                    )
+                    or row.get("match_basis") == "domain_exact"
+                    or not any(
+                        row.get(key) for key in (
+                            "name", "commercial_name", "website", "lei",
+                        )
+                    )
+                )
+            )
             # Variabile intermedia: niente backslash nelle espressioni
             # f-string (sintassi PEP 701, solo Python 3.12+; serve 3.10).
             authority = first.get("authority") or "autorita' nazionale"
@@ -1496,12 +1659,17 @@ def compute_verdict(report: Mapping[str, Any]) -> dict[str, Any]:
     # ---- 8. Telefono: validazione di base.
     phone = _mapping(report.get("phone_analysis"))
     if phone:
-        if phone.get("possible") is True and not phone.get("error"):
+        if phone.get("valid") is True and not phone.get("error"):
             add_trust(
                 "phone_valid",
                 5,
                 "phone_analysis",
-                "numero validato come possibile (formato E.164)",
+                "numero valido secondo il piano di numerazione (phonenumbers)",
+            )
+        elif phone.get("valid") is False and not phone.get("error"):
+            uncertain.append(
+                "il numero e' possibile come formato ma non valido secondo "
+                "il piano di numerazione: nessuna fiducia, da riverificare"
             )
 
     # ---- 9. Email: presenza su servizi (holehe).

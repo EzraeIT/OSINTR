@@ -25,9 +25,10 @@ iniettati, cosi' i test girano senza rete con scanner finti.
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
+import copy
 import heapq
+import threading
 import re
 import time
 import unicodedata
@@ -38,15 +39,12 @@ from ..analysis.correlation import (
     find_correlations,
     is_generic_infra,
     is_generic_whois_email,
-    registry_phones,
 )
+from ..analysis.social_match import handle_specificity
 from ..domain.targets import (
     classify_target_details,
-    is_btc_wallet_target,
-    is_evm_wallet_target,
     is_iban_target,
     is_pt_nif_target,
-    is_tron_wallet_target,
     is_valid_cnpj,
 )
 from .follow_leads import PUBLIC_EMAIL_PROVIDERS, REVERSE_IP_SIGNAL_THRESHOLD
@@ -328,6 +326,11 @@ class PivotEntity:
     # Antenati nella cascata (seed -> ... -> padre): contesto forte per
     # il relevance gating dei match deboli scoperti da questa entita'.
     context: tuple[str, ...] = ()
+    # Pertinenza proposta dall'IA (0.18.12, opt-in): riordina solo
+    # dentro la fascia deterministica, mai inclusione/verdetto.
+    ai_relevance: int | None = None
+    ai_rationale: str = ""
+    ai_citations: tuple[str, ...] = ()
 
     @property
     def is_subdomain(self) -> bool:
@@ -342,21 +345,39 @@ class PivotEntity:
         return entity_key(self.type, self.value)
 
     @property
-    def priority(self) -> tuple[int, int, int, int, int]:
+    def priority(self) -> tuple[int, int, int, int, int, int, int]:
         # Profondita' prima di tutto: i target forti/verificati di
         # depth 1 (username Telegram verificato incluso) si scansionano
         # prima dei rami deboli di depth 2, che altrimenti mangiavano
         # tutto il budget (v0.18.8: 20/25 nodi rumore, username mai).
+        # Fasce deterministiche: profondita', forza, classe di
+        # identificatore (forti 0, societa'/domini 1, username/persone
+        # 2). Dentro la fascia l'IA (se attiva) riordina con la sua
+        # pertinenza; senza IA il valore neutro 50 lascia l'ordine a
+        # regole identico a prima (tipo, confidenza, rank).
+        type_priority = TYPE_PRIORITY.get(self.type, 5)
+        tier = 0 if type_priority <= 1 else (1 if type_priority == 2 else 2)
+        ai_bucket = 50 if self.ai_relevance is None else 100 - self.ai_relevance
         return (
             self.depth,
             0 if self.strength == "forte" else 1,
-            TYPE_PRIORITY.get(self.type, 5),
+            tier,
+            ai_bucket,
+            type_priority,
             CONFIDENCE_RANK.get(self.confidence, 3),
             self.rank,
         )
 
+    def citation_refs(self) -> list[str]:
+        """Riferimenti citabili dall'IA per questa entita' (esatti)."""
+        refs = [
+            f"{self.from_target} -> {self.value} ({self.source}): {self.reason}"
+        ]
+        refs.extend(f"contesto: {item}" for item in self.context)
+        return refs
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "value": self.value,
             "type": self.type,
             "confidence": self.confidence,
@@ -368,6 +389,11 @@ class PivotEntity:
             "rank": self.rank,
             "context": list(self.context),
         }
+        if self.ai_relevance is not None:
+            data["ai_relevance"] = self.ai_relevance
+            data["ai_rationale"] = self.ai_rationale
+            data["ai_citations"] = list(self.ai_citations)
+        return data
 
 
 def _clean_domain(value: Any) -> str | None:
@@ -868,13 +894,15 @@ def extract_entities_detailed(
         }:
             discard(text, "wallet_blockchain", source, "wallet segnaposto (zero address)")
             return
-        if is_tron_wallet_target(text):
+        from ..analysis.addresses import classify_address
+        family = classify_address(text)
+        if family == "tron":
             add(text, "wallet_tron", confidence, source,
                 reason or f"wallet TRON trovato in {target}", rank=rank)
-        elif is_evm_wallet_target(text) or is_btc_wallet_target(text):
+        elif family in {"evm", "btc", "ltc", "doge", "sol", "xrp", "xlm"}:
             add(text, "wallet_blockchain", confidence, source,
-                reason or f"wallet crypto trovato in {target}", rank=rank)
-        elif re.fullmatch(r"(0x[0-9a-fA-F]{20,}|T[1-9A-HJ-NP-Za-km-z]{20,}|bc1[0-9a-z]{20,})", text):
+                reason or f"wallet crypto ({family}) trovato in {target}", rank=rank)
+        elif re.fullmatch(r"(0x[0-9a-fA-F]{20,}|T[1-9A-HJ-NP-Za-km-z]{20,}|bc1[0-9a-z]{20,}|r[1-9A-HJ-NP-Za-km-z]{24,34}|G[A-Z2-7]{55})", text):
             discard(text, "wallet_blockchain", source,
                     "indirizzo wallet malformato/checksum non valido")
 
@@ -933,11 +961,34 @@ def extract_entities_detailed(
         text = str(value or "").strip().lstrip("@").strip("/")
         if not text:
             return
-        if re.fullmatch(r"[A-Za-z0-9_.]{2,32}", text) and \
-                text.lower() not in GENERIC_USERNAMES:
-            add(text, "username", confidence, source, reason, rank=3)
+        specificity = handle_specificity(text)
+        official_source = source in {
+            "telegram", "social_profiles_found", "social_profile_pivot",
+            "registry_pivot",
+        }
+        if not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]{1,63}", text
+        ) or ".." in text or text.endswith((".", "-", "_")):
+            discard(text, "username", source, "handle malformato")
+        elif text.lower() in GENERIC_USERNAMES or specificity["generic"]:
+            if official_source:
+                # Link ufficiale: il profilo e' collegato al sito, ma
+                # cercare lo stesso handle generico ovunque produce
+                # soprattutto omonimi: confidenza bassa dichiarata.
+                add(text, "username", "bassa", source,
+                    reason + "; handle generico, omonimia probabile altrove",
+                    rank=3)
+            else:
+                discard(
+                    text, "username", source,
+                    "handle generico da fonte debole: collisioni/omonimia "
+                    "probabili, non un pivot affidabile",
+                )
         else:
-            discard(text, "username", source, "handle generico o malformato")
+            if float(specificity["score"]) < 0.48 and confidence == "media":
+                confidence = "bassa"
+                reason += "; handle corto/poco distintivo, omonimia possibile"
+            add(text, "username", confidence, source, reason, rank=3)
 
     def add_domain(value: Any, source: str, reason: str,
                    confidence: str = "media", rank: int = 2) -> None:
@@ -1027,11 +1078,9 @@ def extract_entities_detailed(
             r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b", value
         ):
             add_iban(iban, source, confidence)
-        for wallet in re.findall(
-            r"\b0x[0-9a-fA-F]{40}\b|\bT[1-9A-HJ-NP-Za-km-z]{33}\b|\bbc1[0-9a-z]{20,60}\b",
-            value,
-        ):
-            add_wallet(wallet, source, confidence)
+        from ..analysis.addresses import find_addresses
+        for hit in find_addresses(value, source):
+            add_wallet(hit.address, source, confidence)
         for phone in re.findall(r"\+\d[\d\s().-]{7,}\d|\(\d{2}\)\s?\d{4,5}-\d{4}", value):
             add_phone(phone, source, f"telefono citato in {source} per {target}", confidence)
         if identifiers_only:
@@ -1046,17 +1095,19 @@ def extract_entities_detailed(
         for url in re.findall(r"https?://[^\s\"'<>]+", value):
             add_url(url, source, f"dominio linkato in {source} per {target}", "bassa")
 
-    def role_rank(role: str) -> int:
-        lowered = role.lower()
-        if any(word in lowered for word in (
-            "administrador", "amministratore", "diretor", "director",
-            "presidente", "gerente", "manager", "representante",
-            "legal representative", "titular", "owner",
-        )):
-            return 0
-        if any(word in lowered for word in ("socio", "sócio", "partner", "acionista")):
-            return 2
-        return 1
+    def role_rank(role: str, former: bool = False) -> int:
+        from ..analysis.company_people import classify_company_role
+
+        category = classify_company_role(role)
+        base = {
+            "socio_amministratore": 0,
+            "amministratore": 0,
+            "rappresentante_legale": 1,
+            "socio": 2,
+            "collegato": 1,
+        }.get(category, 1)
+        # Ex soggetti restano in cascata, dopo i presenti nel registro.
+        return base + (3 if former else 0)
 
     def registry_entities(registry: Mapping[str, Any], source: str) -> None:
         if not registry or registry.get("found") is False:
@@ -1101,15 +1152,23 @@ def extract_entities_detailed(
                                 f"sito dichiarato nel registro di {target}", "media")
             elif lowered == "iban":
                 add_iban(value, source)
-        for field_name in ("qsa", "socios", "sócios", "managers",
-                           "administrators", "gerentes", "partners", "directors"):
+        for field_name in ("company_people", "qsa", "socios", "sócios",
+                           "managers", "administrators", "gerentes",
+                           "partners", "directors", "officers"):
             for item in _values(registry.get(field_name)):
                 if isinstance(item, Mapping):
                     name = (item.get("nome") or item.get("nome_socio")
                             or item.get("name"))
                     role = str(item.get("qualificacao")
                                or item.get("qualificacao_socio")
-                               or item.get("role") or field_name)
+                               or item.get("role") or item.get("role_label")
+                               or item.get("relation") or field_name)
+                    former = bool(
+                        item.get("former")
+                        or item.get("status") == "cessato_dichiarato"
+                        or item.get("left_on") or item.get("resigned_on")
+                        or item.get("data_saida")
+                    )
                     socio_cnpj = (item.get("cnpj") or item.get("cnpj_socio")
                                   or item.get("cnpj_cpf_do_socio"))
                     if socio_cnpj:
@@ -1130,7 +1189,27 @@ def extract_entities_detailed(
                                 f"socio persona giuridica ({role}) di {target}",
                                 "media", rank=0,
                             )
-                        continue
+                    else:
+                        add_person(
+                            name, source,
+                            f"{'ex ' if former else ''}socio/amministratore di registro "
+                            f"({role}) collegato a {target}; "
+                            "nome da verificare, omonimia possibile",
+                            rank=role_rank(role, former),
+                        )
+                    rep_name = (
+                        item.get("nome_representante_legal")
+                        or item.get("representative_name")
+                    )
+                    if rep_name and str(rep_name).casefold() != str(name or "").casefold():
+                        add_person(
+                            rep_name, source,
+                            "rappresentante legale di socio/societa' "
+                            f"collegato a {target}; nome da verificare, "
+                            "omonimia possibile",
+                            rank=role_rank("representante legal"),
+                        )
+                    continue
                 else:
                     name, role = item, field_name
                 add_person(
@@ -1344,7 +1423,11 @@ def extract_entities_detailed(
             add_person(item.get("name"), "linked_people",
                        f"{relation} di {target} da registro; "
                        "nome da verificare, omonimia possibile",
-                       rank=role_rank(relation))
+                       rank=role_rank(
+                           relation,
+                           item.get("status") == "cessato_dichiarato"
+                           or relation.casefold().startswith("ex "),
+                       ))
             if item.get("cnpj"):
                 add_company_id(item["cnpj"], "cnpj", "linked_people")
     for item in _values(data.get("linked_companies")):
@@ -1828,17 +1911,28 @@ def extract_entities_detailed(
     for contact in _values(contact_discovery.get("contacts_found")):
         if not isinstance(contact, Mapping):
             continue
+        corroborated = str(contact.get("match_status") or "") in {
+            "collegamento_corroborato", "variante_corroborata",
+            "alias_corroborato",
+        }
+        contact_confidence = "media" if corroborated else "bassa"
+        contact_caveat = (
+            "" if corroborated
+            else "; profilo non corroborato, possibile omonimo"
+        )
         for key, value in contact.items():
             lowered = str(key).lower()
             if "email" in lowered:
                 for item in _values(value) or [value]:
                     add_email(item, "contact_discovery",
-                              f"email pubblica in bio profilo di {target}", "media")
+                              f"email pubblica in bio profilo di {target}{contact_caveat}",
+                              contact_confidence)
             elif "phone" in lowered or "telefone" in lowered:
                 for item in _values(value) or [value]:
                     add_phone(item, "contact_discovery",
-                              f"telefono pubblico in bio profilo di {target}", "media")
-            elif lowered in {"name", "full_name", "nome"}:
+                              f"telefono pubblico in bio profilo di {target}{contact_caveat}",
+                              contact_confidence)
+            elif lowered in {"name", "full_name", "nome", "possible_display_name"}:
                 add_person(value, "contact_discovery",
                            f"nome in bio profilo di {target}; omonimia possibile",
                            confidence="bassa")
@@ -1846,10 +1940,12 @@ def extract_entities_detailed(
                 for item in _values(value) or [value]:
                     if isinstance(item, str):
                         add_url(item, "contact_discovery",
-                                f"link in bio profilo di {target}", "media")
+                                f"link in bio profilo di {target}{contact_caveat}",
+                                contact_confidence)
             elif lowered in {"username", "handle"}:
                 add_username(value, "contact_discovery",
-                             f"handle in bio profilo di {target}", "media")
+                             f"handle in bio profilo di {target}{contact_caveat}",
+                             contact_confidence)
 
     # --- tool esterni opt-in: entita' importate con provenienza ---
     external = _mapping(data.get("external_tools"))
@@ -2106,6 +2202,19 @@ class PivotConfig:
     # di elaborazione deterministico: i risultati si processano
     # nell'ordine di coda, non di completamento).
     workers: int = 4
+    # Cascata assistita IA (0.18.12, opt-in): l'IA propone pertinenza
+    # dei candidati in coda; le regole decidono inclusione, tetti,
+    # budget e verdetto. Timeout duro: oltre, fallback a regole.
+    ai_priority: bool = False
+    ai_priority_timeout: float = 45.0
+    ai_priority_max_candidates: int = 60
+    # Budget totale (0.18.39): seed, target scoperti, ranking IA e
+    # sintesi IA finale stanno dentro budget_seconds. La riserva di
+    # finalizzazione e' il tempo tenuto da parte in coda per la
+    # sintesi IA/report: le scansioni si fermano prima, non dopo.
+    finalization_reserve_seconds: float = 0.0
+    # Riferimento caso propagato a executive/report di rete.
+    case_ref: str = ""
 
 
 _WEAK_BRANCH_SOURCES = frozenset({
@@ -2130,12 +2239,17 @@ def _pertinent_targets(nodes, correlations) -> tuple[set[str], list[str]]:
     for corr in correlations:
         if corr.get("strength") == "strong":
             strong_corr_targets.update(str(t) for t in _values(corr.get("targets")))
-    ordered = sorted(nodes, key=lambda n: int(n.get("depth") or 0))
+    def _depth(node) -> int:
+        try:
+            return int(node.get("depth") or 0)
+        except (TypeError, ValueError):
+            return 0
+    ordered = sorted(nodes, key=_depth)
     for node in ordered:
         target = str(node.get("target") or "")
         if not target:
             continue
-        depth = int(node.get("depth") or 0)
+        depth = _depth(node)
         parent = str(node.get("from_target") or "")
         source = str(node.get("source") or "")
         if depth == 0 or source == "seed":
@@ -2157,6 +2271,7 @@ def _pertinent_targets(nodes, correlations) -> tuple[set[str], list[str]]:
 def network_verdict(
     nodes: Sequence[Mapping[str, Any]],
     correlations: Sequence[Mapping[str, Any]],
+    skipped: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Verdetto di rete ponderato (0.18.9), regole VERDICT_RULES pivot.
 
@@ -2167,12 +2282,41 @@ def network_verdict(
     """
 
     pertinent, excluded = _pertinent_targets(nodes, correlations)
-    verdicts = [
-        _mapping(node.get("verdict"))
-        for node in nodes
-        if str(node.get("target")) in pertinent
-        and node.get("status") in {"ok", "partial"} and _mapping(node.get("verdict"))
+    pertinent_nodes = [
+        node for node in nodes if str(node.get("target")) in pertinent
     ]
+    verdict_nodes = [
+        node for node in pertinent_nodes
+        if node.get("status") in {"ok", "partial"}
+        and _mapping(node.get("verdict"))
+    ]
+    verdicts = [_mapping(node.get("verdict")) for node in verdict_nodes]
+    incomplete_nodes = [
+        str(node.get("target")) for node in pertinent_nodes
+        if node.get("status") != "ok" or not _mapping(node.get("verdict"))
+    ]
+    # Target pertinenti mai scansionati per budget/tetto: copertura
+    # incompleta anche se i nodi scansionati sono tutti puliti.
+    # Oltre profondita' e anti-ciclo sono scope dichiarato, non gap.
+    unscanned = [
+        str(item.get("value") or item.get("target") or "")
+        for item in skipped
+        if any(
+            marker in str(item.get("skip_reason") or "")
+            for marker in ("budget", "tetto per tipo")
+        )
+    ]
+    unscanned = [name for name in unscanned if name]
+    coverage = {
+        "pertinent_total": len(pertinent_nodes),
+        "with_verdict": len(verdict_nodes),
+        "complete_ok": len(pertinent_nodes) - len(incomplete_nodes),
+        "incomplete_targets": incomplete_nodes,
+        "unscanned_targets": unscanned,
+        "complete": (
+            bool(pertinent_nodes) and not incomplete_nodes and not unscanned
+        ),
+    }
     if not verdicts:
         return {
             "verdict": "DA VERIFICARE",
@@ -2182,16 +2326,33 @@ def network_verdict(
             "weak_shared": 0,
             "pertinent_targets": sorted(pertinent),
             "excluded_weak_branches": excluded,
+            "coverage": coverage,
+            "decision_basis": "copertura insufficiente: nessun verdetto pertinente utilizzabile",
+            "next_checks": ["riscansionare i target pertinenti in errore o senza verdetto"],
         }
     pertinent_corr = [
         c for c in correlations
         if {str(t) for t in _values(c.get("targets"))} & pertinent
         and not ({str(t) for t in _values(c.get("targets"))} - pertinent)
     ]
+    def corr_key(c):
+        return (
+            str(c.get("strength") or ""), str(c.get("type") or ""),
+            str(c.get("value") or ""),
+            tuple(sorted(str(t) for t in _values(c.get("targets")))),
+        )
+    pertinent_corr = list({corr_key(c): c for c in pertinent_corr}.values())
     strong = [c for c in pertinent_corr if c.get("strength") == "strong"]
     weak = [c for c in pertinent_corr if c.get("strength") != "strong"]
-    worst = max(verdicts, key=lambda v: int(v.get("score") or 0))
-    worst_score = int(worst.get("score") or 0)
+    def safe_score(v):
+        try:
+            value = float(v.get("score") or 0)
+        except (TypeError, ValueError):
+            return 0
+        if value != value or value in {float("inf"), float("-inf")}:
+            return 0
+        return max(0, min(100, int(round(value))))
+    worst_score = max((safe_score(v) for v in verdicts), default=0)
     bonus = min(15, 5 * len(strong))
     score = min(100, worst_score + bonus)
     levels = [str(v.get("verdict") or "") for v in verdicts]
@@ -2216,14 +2377,28 @@ def network_verdict(
             reasons.append(
                 "nessun identificatore forte condiviso: il sospetto resta sul singolo target, il collegamento con gli altri non e' provato"
             )
-    elif all(level == "PULITO" for level in levels) and not weak:
+    elif (
+        all(level == "PULITO" for level in levels)
+        and worst_score == 0
+        and not weak and coverage["complete"]
+    ):
         verdict = "PULITO"
-        reasons.append("tutti i target pertinenti PULITO e nessun segnale debole condiviso")
+        reasons.append("tutti i target pertinenti scansionati completamente, PULITO e nessun segnale debole condiviso")
     else:
         verdict = "DA VERIFICARE"
         reasons.append(
             "nessun target pertinente sospetto, ma dati insufficienti o segnali deboli da chiarire"
         )
+        if incomplete_nodes:
+            reasons.append(
+                "PULITO vietato: copertura pertinente incompleta "
+                f"({', '.join(incomplete_nodes[:8])})"
+            )
+        if unscanned:
+            reasons.append(
+                "PULITO vietato: target scoperti non scansionati per "
+                f"budget/tetto ({', '.join(unscanned[:8])})"
+            )
         if score >= 30:
             score = 29
             reasons.append(
@@ -2244,6 +2419,29 @@ def network_verdict(
             f"segnale debole (non prova): {item.get('type')} {item.get('value')} condiviso da "
             f"{', '.join(str(t) for t in _values(item.get('targets')))}"
         )
+    if verdict == "PULITO":
+        basis = "copertura pertinente completa, zero sospetti e zero segnali deboli condivisi"
+        next_checks = ["nessuna verifica obbligatoria dai dati raccolti; ricontrollare se emergono nuovi collegamenti"]
+    elif verdict in {"SOSPETTO", "ALTO RISCHIO"}:
+        basis = "almeno un target pertinente sospetto; bonus solo da identificatori forti condivisi deduplicati"
+        next_checks = [
+            "verificare i target sospetti e i collegamenti forti citati",
+            "distinguere collegamenti provati da omonimie prima di attribuire responsabilita'",
+        ]
+    else:
+        basis = "nessun sospetto pertinente provato, ma copertura o segnali deboli impediscono PULITO"
+        next_checks = []
+        if incomplete_nodes:
+            next_checks.append("completare le scansioni pertinenti parziali/in errore")
+        if unscanned:
+            next_checks.append(
+                "riprendere la cascata (--resume) o aumentare "
+                "budget/max-targets per i target non scansionati"
+            )
+        if weak:
+            next_checks.append("chiarire i segnali deboli condivisi o scartarli come omonimie/infrastruttura")
+        if not next_checks:
+            next_checks.append("raccogliere una fonte indipendente sui collegamenti principali")
     return {
         "verdict": verdict,
         "score": score,
@@ -2254,6 +2452,9 @@ def network_verdict(
         "shared_bonus": bonus,
         "pertinent_targets": sorted(pertinent),
         "excluded_weak_branches": excluded,
+        "coverage": coverage,
+        "decision_basis": basis,
+        "next_checks": next_checks,
     }
 
 
@@ -2269,18 +2470,150 @@ class PivotEngine:
     resume_reports: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # Callback dopo ogni nodo completato (checkpoint su disco).
     on_node: Callable[[Mapping[str, Any], Mapping[str, Any] | None], None] | None = None
+    # Ranker IA opzionale: (candidati, contesto) -> proposte pertinenza.
+    ai_ranker: Callable[..., Mapping[str, Any]] | None = None
 
     def _say(self, message: str) -> None:
         if self.progress is not None:
             self.progress(message)
 
-    def _scan_with_timeout(self, entity: PivotEntity) -> Mapping[str, Any]:
+    def _scan_deadline(self, started: float) -> float:
+        """Fine scansioni: budget totale meno riserva finalizzazione IA."""
+        reserve = max(0.0, float(self.config.finalization_reserve_seconds or 0.0))
+        reserve = min(reserve, max(0.0, float(self.config.budget_seconds) - 1.0))
+        return started + max(1.0, float(self.config.budget_seconds) - reserve)
+
+    def _entity_timeout(
+        self, entity: PivotEntity, started: float, scan_deadline: float,
+        now: float | None = None,
+    ) -> float:
+        """Timeout effettivo dentro il budget totale, con riserva target.
+
+        Il seed non puo' consumare tutto il budget: se la cascata puo'
+        scoprire altri target (depth>0, max_targets>1) gli resta al
+        massimo il 40% del budget (o seed_timeout se minore), cosi'
+        resta tempo reale per i target scoperti e la sintesi finale.
+        """
+        configured = (
+            self.config.seed_timeout if entity.depth == 0
+            else (self.config.subdomain_timeout if entity.is_subdomain
+                  else self.config.target_timeout)
+        )
+        remaining = scan_deadline - (self.clock() if now is None else now)
+        if remaining <= 0:
+            return 0.0
+        timeout = remaining if not configured or configured <= 0 else min(
+            float(configured), remaining
+        )
+        if (
+            entity.depth == 0 and self.config.depth > 0
+            and self.config.max_targets > 1
+        ):
+            seed_cap = max(5.0, float(self.config.budget_seconds) * 0.4)
+            # La riserva vale solo se il budget e' il vincolo reale:
+            # con budget enorme seed_timeout resta il tetto.
+            timeout = min(timeout, seed_cap)
+        return max(0.0, timeout)
+
+    @staticmethod
+    def _timeout_partial(
+        entity: PivotEntity,
+        timeout: float,
+        snapshot: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Report parziale sempre persistibile, anche senza snapshot.
+
+        Un target in timeout (es. username lento) non deve sparire:
+        nodo partial con motivo, verdetto provvisorio DA VERIFICARE e
+        sezioni completate dichiarate.
+        """
+        data = copy.deepcopy(dict(snapshot)) if snapshot else {}
+        data.setdefault("target", entity.value)
+        data.setdefault("type", entity.type)
+        data.setdefault("target_raw", entity.value)
+        data.setdefault("target_normalized", entity.value)
+        if not isinstance(data.get("findings"), list):
+            data["findings"] = []
+        errors = data.get("errors")
+        data["errors"] = list(errors) if isinstance(errors, list) else []
+        message = (
+            f"timeout {timeout:.0f}s: scansione interrotta, "
+            "report parziale con le sezioni completate"
+        )
+        if not any(
+            isinstance(item, Mapping) and item.get("source") == "pivot"
+            for item in data["errors"]
+        ):
+            data["errors"].append({"source": "pivot", "message": message})
+        if not isinstance(data.get("source_status"), Mapping):
+            data["source_status"] = {}
+        data["partial"] = True
+        data["scan_complete"] = False
+        data["partial_reason"] = message
+        data["sections_completed"] = sorted(
+            (_mapping(data.get("source_status"))).keys()
+        )
+        data["scan_mode"] = "completa"
+        verdict = dict(_mapping(data.get("verdict")))
+        if not verdict:
+            verdict = {
+                "verdict": "DA VERIFICARE",
+                "score": 0,
+                "reasons": [
+                    "scansione interrotta per timeout: copertura "
+                    "insufficiente, assenza di segnali non prova pulizia"
+                ],
+                "signals": [],
+                "clean_checks": [],
+            }
+        verdict["provisional"] = True
+        reasons = list(verdict.get("reasons") or [])
+        note = "verdetto provvisorio: scansione interrotta per timeout"
+        if note not in reasons:
+            reasons.append(note)
+        verdict["reasons"] = reasons
+        data["verdict"] = verdict
+        return data
+
+    def _scan_with_timeout(
+        self,
+        entity: PivotEntity,
+        *,
+        started: float | None = None,
+        scan_deadline: float | None = None,
+        partial_sink: Callable[[Mapping[str, Any]], None] | None = None,
+        now: float | None = None,
+    ) -> Mapping[str, Any]:
         value, entity_type = entity.value, entity.type
-        timeout = self.config.seed_timeout if entity.depth == 0 else (self.config.subdomain_timeout if entity.is_subdomain else self.config.target_timeout)
+        if started is None:
+            started = self.clock()
+        if scan_deadline is None:
+            scan_deadline = self._scan_deadline(started)
+        timeout = self._entity_timeout(entity, started, scan_deadline, now=now)
         partial_box: dict[str, Any] = {}
+        partial_lock = threading.Lock()
         def _partial(snapshot: Mapping[str, Any]) -> None:
             if snapshot:
-                partial_box["data"] = dict(snapshot)
+                # Copia profonda sotto lock: lo scanner continua a
+                # mutare le sue strutture mentre il timeout legge.
+                try:
+                    copied = copy.deepcopy(dict(snapshot))
+                except Exception:
+                    copied = dict(snapshot)
+                with partial_lock:
+                    partial_box["data"] = copied
+                if partial_sink is not None:
+                    # Il batch parallelo deve poter recuperare lo
+                    # snapshot alla deadline totale: prima il nodo
+                    # diventava errore e il parziale si perdeva.
+                    try:
+                        partial_sink(copy.deepcopy(copied))
+                    except Exception:
+                        pass
+        def _partial_data() -> dict[str, Any]:
+            with partial_lock:
+                data = partial_box.get("data")
+                return copy.deepcopy(data) if isinstance(data, dict) else {}
         def _call() -> Mapping[str, Any]:
             import inspect
             try:
@@ -2291,9 +2624,10 @@ class PivotEngine:
             if count >= 4: return self.scanner(value, entity_type, _partial, entity)
             if count == 3: return self.scanner(value, entity_type, _partial)
             return self.scanner(value, entity_type)
-        if not timeout or timeout <= 0:
-            return _call()
-        import threading
+        if timeout <= 0:
+            # Budget gia' esaurito prima di partire: parziale dichiarato,
+            # mai una scansione fuori budget.
+            return self._timeout_partial(entity, 0.0)
         box: dict[str, Any] = {}
         def _run() -> None:
             try:
@@ -2310,32 +2644,17 @@ class PivotEngine:
             thread.join(min(interval, remaining))
             if thread.is_alive() and self.clock() - started < timeout:
                 elapsed = self.clock() - started
-                done = len((_mapping(partial_box.get("data")).get("source_status") or {}))
-                pending = (_mapping(partial_box.get("data")).get("performance") or {}).get("pending_sources") or []
+                current_partial = _partial_data()
+                done = len((_mapping(current_partial.get("source_status")) or {}))
+                pending = (_mapping(current_partial.get("performance")) or {}).get("pending_sources") or []
                 suffix = f", {done} fonti completate" if done else ""
                 if pending:
                     suffix += f"; in attesa: {', '.join(str(x) for x in pending[:4])}"
                 suffix += f"; tempo residuo stimato {max(0, timeout-elapsed):.0f}s"
                 self._say(f"  [pivot] {value}: scansione in corso da {elapsed:.0f}s/{timeout:.0f}s{suffix}")
         if thread.is_alive():
-            if partial_box.get("data"):
-                data = dict(partial_box["data"])
-                data["partial"] = True; data["scan_complete"] = False
-                data["partial_reason"] = f"timeout {timeout:.0f}s: report parziale con sezioni completate"
-                data["sections_completed"] = sorted((_mapping(data.get("source_status"))).keys())
-                data["scan_mode"] = "completa"
-                verdict = dict(_mapping(data.get("verdict")))
-                if verdict:
-                    verdict["provisional"] = True
-                    reasons = list(verdict.get("reasons") or [])
-                    reasons.append("verdetto provvisorio: scansione interrotta per timeout, sezioni mancanti non valutate")
-                    verdict["reasons"] = reasons; data["verdict"] = verdict
-                self._say(f"  [!] {value}: timeout {timeout:.0f}s, uso report parziale")
-                return data
-            raise TimeoutError(
-                f"scansione di {value} oltre il timeout di {timeout:.0f} s: "
-                "nessuna sezione completata, target saltato"
-            )
+            self._say(f"  [!] {value}: timeout {timeout:.0f}s, uso report parziale")
+            return self._timeout_partial(entity, timeout, _partial_data())
         if "error" in box:
             raise box["error"]
         return box.get("result") or {}
@@ -2343,7 +2662,7 @@ class PivotEngine:
     def run(self, seeds: Sequence[str]) -> dict[str, Any]:
         started = self.clock()
         config = self.config
-        queue: list[tuple[tuple[int, int, int], int, PivotEntity]] = []
+        queue: list[tuple[tuple[int, ...], int, PivotEntity]] = []
         counter = 0
         visited: set[str] = set()
         queued: set[str] = set()
@@ -2355,6 +2674,9 @@ class PivotEngine:
         reports: dict[str, dict[str, Any]] = {}
         type_counts: dict[str, int] = {}
         queued_entities: dict[str, PivotEntity] = {}
+        ai_waves: list[dict[str, Any]] = []
+        ai_ranked_keys: set[str] = set()
+        ai_disabled_reason = ""
 
         def enqueue(entity: PivotEntity) -> None:
             nonlocal counter
@@ -2368,6 +2690,24 @@ class PivotEngine:
                 if current is not None and entity.from_target and \
                         entity.from_target != current.from_target:
                     current.rank = max(-2, current.rank - 1)
+                    rediscovery = f"riscoperto da {entity.from_target} ({entity.source})"
+                    if rediscovery not in current.context:
+                        current.context = current.context + (rediscovery,)
+                    # Nuova provenienza = nuova evidenza: la pertinenza
+                    # IA precedente e' stale, va riproposta citando anche
+                    # la riscoperta trasversale.
+                    if current.ai_relevance is not None:
+                        current.ai_relevance = None
+                        current.ai_rationale = ""
+                        current.ai_citations = ()
+                        ai_ranked_keys.discard(current.key)
+                        # Anche il registro ondate perde la proposta
+                        # stale: entities_discovered non la riallinea.
+                        for wave in ai_waves:
+                            wave["applied"] = [
+                                item for item in wave.get("applied") or []
+                                if item.get("key") != current.key
+                            ]
                     queue[:] = [
                         (item.priority, seq, item)
                         for _, seq, item in queue
@@ -2400,9 +2740,188 @@ class PivotEngine:
                 )
             )
 
+        # --- Cascata assistita IA (0.18.12) -------------------------
+        # Prima di ogni selezione, i candidati nuovi in coda (depth>0,
+        # mai i seed) possono ricevere una pertinenza proposta dall'IA.
+        # Validazione deterministica qui nel motore: chiave nota,
+        # pertinenza 0-100, motivazione presente, citazioni solo tra i
+        # riferimenti forniti. Qualsiasi errore/timeout/invalidita':
+        # ordine a regole invariato. L'IA non include/esclude nulla.
+        def ai_reorder() -> None:
+            nonlocal ai_disabled_reason
+            if not config.ai_priority or self.ai_ranker is None or ai_disabled_reason:
+                return
+            pending = [
+                entity for _, _, entity in sorted(queue)
+                if entity.depth > 0 and entity.key not in ai_ranked_keys
+            ][: max(1, int(config.ai_priority_max_candidates))]
+            if not pending:
+                return
+            candidates = [
+                {
+                    "key": entity.key,
+                    **entity.to_dict(),
+                    "citation_refs": entity.citation_refs(),
+                }
+                for entity in pending
+            ]
+            context = {
+                "timeout_seconds": float(config.ai_priority_timeout or 30.0),
+                "seeds": [str(seed) for seed in seeds],
+                "scanned": [
+                    {
+                        "target": node.get("target"),
+                        "type": node.get("type"),
+                        "status": node.get("status"),
+                        "verdict": _mapping(node.get("verdict")).get("verdict"),
+                    }
+                    for node in nodes
+                ],
+            }
+            wave: dict[str, Any] = {
+                "wave": len(ai_waves) + 1,
+                "candidates": len(pending),
+                "applied": [],
+                "rejected": [],
+            }
+            remaining_budget = scan_deadline - self.clock()
+            if remaining_budget <= 0:
+                return
+            timeout = min(
+                float(config.ai_priority_timeout or 0), remaining_budget
+            )
+            box: dict[str, Any] = {}
+
+            def _call_ranker() -> None:
+                try:
+                    box["result"] = self.ai_ranker(candidates, context)  # type: ignore[misc]
+                except BaseException as exc:  # noqa: BLE001
+                    box["error"] = exc
+
+            if timeout > 0:
+
+                thread = threading.Thread(
+                    target=_call_ranker, daemon=True, name="osintr-ai-cascade"
+                )
+                thread.start()
+                thread.join(timeout)
+                if thread.is_alive():
+                    wave["status"] = "fallback"
+                    wave["error"] = (
+                        f"timeout IA {timeout:.1f}s: ordine a regole invariato; "
+                        "IA disattivata per il resto della cascata"
+                    )
+                    ai_disabled_reason = wave["error"]
+                    ai_ranked_keys.update(e.key for e in pending)
+                    ai_waves.append(wave)
+                    self._say(
+                        "[pivot IA] timeout: continuo con ordine a regole"
+                    )
+                    return
+            else:
+                _call_ranker()
+            if "error" in box:
+                wave["status"] = "fallback"
+                wave["error"] = (
+                    f"{type(box['error']).__name__}: {str(box['error'])[:200]}; "
+                    "IA disattivata per il resto della cascata"
+                )
+                ai_disabled_reason = wave["error"]
+                ai_ranked_keys.update(e.key for e in pending)
+                ai_waves.append(wave)
+                self._say("[pivot IA] errore: continuo con ordine a regole")
+                return
+            result = box.get("result")
+            if not isinstance(result, Mapping) or result.get("status") != "ok":
+                wave["status"] = "fallback"
+                wave["error"] = str(
+                    _mapping(result).get("error") or "IA non disponibile"
+                )[:300]
+                wave["provider"] = _mapping(result).get("provider")
+                ai_disabled_reason = wave["error"]
+                ai_ranked_keys.update(e.key for e in pending)
+                ai_waves.append(wave)
+                self._say(
+                    "[pivot IA] non disponibile: continuo con ordine a regole"
+                )
+                return
+            wave["status"] = "ok"
+            wave["provider"] = result.get("provider")
+            wave["model_used"] = result.get("model_used")
+            considered = {
+                str(k) for k in _values(result.get("considered_keys"))
+            } or {e.key for e in pending}
+            wave["omitted_candidates"] = len([
+                e for e in pending if e.key not in considered
+            ])
+            ai_ranked_keys.update(
+                e.key for e in pending if e.key in considered
+            )
+            by_key = {entity.key: entity for entity in pending}
+            seen: set[str] = set()
+            for proposal in _values(result.get("proposals")):
+                if not isinstance(proposal, Mapping):
+                    continue
+                key = str(proposal.get("key") or "")
+                entity = by_key.get(key)
+                relevance = proposal.get("relevance")
+                rationale = re.sub(
+                    r"[\x00-\x1f\x7f]+", " ",
+                    str(proposal.get("rationale") or ""),
+                ).strip()
+                raw_citations = proposal.get("citations")
+                citations = list(dict.fromkeys(
+                    str(ref) for ref in (
+                        raw_citations if isinstance(raw_citations, list) else []
+                    )
+                    if entity is not None and str(ref) in entity.citation_refs()
+                ))
+                if (
+                    entity is None or key in seen
+                    or isinstance(relevance, bool)
+                    or not isinstance(relevance, (int, float))
+                    or float(relevance) != float(relevance)
+                    or float(relevance) in {float("inf"), float("-inf")}
+                    or not 0 <= float(relevance) <= 100
+                    or not rationale or not citations
+                ):
+                    wave["rejected"].append(
+                        {
+                            "key": key[:200],
+                            "reason": "proposta non valida o citazioni non ammesse",
+                        }
+                    )
+                    continue
+                seen.add(key)
+                entity.ai_relevance = int(round(float(relevance)))
+                entity.ai_rationale = rationale[:500]
+                entity.ai_citations = tuple(citations[:5])
+                wave["applied"].append(
+                    {
+                        "key": key,
+                        "value": entity.value,
+                        "relevance": entity.ai_relevance,
+                        "rationale": entity.ai_rationale,
+                        "citations": list(entity.ai_citations),
+                    }
+                )
+            if wave["applied"]:
+                queue[:] = [
+                    (item.priority, seq, item) for _, seq, item in queue
+                ]
+                heapq.heapify(queue)
+                self._say(
+                    f"[pivot IA] pertinenza proposta per "
+                    f"{len(wave['applied'])}/{len(pending)} candidati "
+                    f"({wave.get('provider') or 'IA'}): riordino solo "
+                    "dentro le fasce a regole"
+                )
+            ai_waves.append(wave)
+
         from ..analysis.concurrency import clamp_workers
 
         workers = clamp_workers(config.workers)
+        scan_deadline = self._scan_deadline(started)
         while queue:
             if len(nodes) >= config.max_targets:
                 for _, _, entity in sorted(queue):
@@ -2410,12 +2929,14 @@ class PivotEngine:
                         {**entity.to_dict(), "skip_reason": f"budget target esaurito (max {config.max_targets})"}
                     )
                 break
-            if self.clock() - started > config.budget_seconds:
+            batch_now = self.clock()
+            if batch_now >= scan_deadline:
                 for _, _, entity in sorted(queue):
                     skipped.append(
                         {**entity.to_dict(), "skip_reason": f"budget tempo esaurito ({config.budget_seconds:.0f} s)"}
                     )
                 break
+            ai_reorder()
             # Batch parallelo: si estraggono fino a `workers` entita'
             # in ordine di priorita', si scansionano insieme e i
             # risultati si elaborano in quell'ordine (deterministico).
@@ -2445,19 +2966,30 @@ class PivotEngine:
                     f"[{mode}, profondita' {entity.depth}] — {entity.reason}"
                 )
 
+            partial_snapshots: dict[str, dict[str, Any]] = {}
+            partial_snapshots_lock = threading.Lock()
+
             def scan_entity(entity: PivotEntity) -> tuple[PivotEntity, dict[str, Any] | None, str]:
                 resumed = self.resume_reports.get(entity.key)
                 if resumed is not None:
                     return entity, dict(resumed), "resumed"
+                def _sink(snapshot: Mapping[str, Any]) -> None:
+                    with partial_snapshots_lock:
+                        partial_snapshots[entity.key] = copy.deepcopy(
+                            dict(snapshot)
+                        )
                 try:
-                    return entity, dict(self._scan_with_timeout(entity)), ""
-                except Exception as exc:  # un fallimento non blocca la cascata
+                    return entity, dict(self._scan_with_timeout(
+                        entity, started=started,
+                        scan_deadline=scan_deadline, partial_sink=_sink,
+                        now=batch_now,
+                    )), ""
+                except BaseException as exc:  # un fallimento non blocca la cascata
                     return entity, None, f"{type(exc).__name__}: {exc}"
 
             if workers == 1 or len(batch) == 1:
                 outcomes = [scan_entity(entity) for entity in batch]
             else:
-                import threading
                 outcomes_box: list[Any] = [None] * len(batch)
                 def _batch(index: int, entity: PivotEntity) -> None:
                     outcomes_box[index] = scan_entity(entity)
@@ -2467,8 +2999,32 @@ class PivotEngine:
                     for i, e in enumerate(batch)
                 ]
                 for t in threads: t.start()
-                for t in threads: t.join()
-                outcomes = outcomes_box
+                # Deadline di batch dal budget cascata: un thread appeso
+                # (timeout scansione disattivato) non blocca il prompt.
+                batch_deadline = scan_deadline
+                for t in threads:
+                    remaining = batch_deadline - self.clock()
+                    t.join(max(0.0, remaining))
+                outcomes = []
+                for index, entity in enumerate(batch):
+                    outcome = outcomes_box[index]
+                    if outcome is None:
+                        # Deadline totale in batch parallelo: nodo
+                        # partial persistibile (snapshot se esiste,
+                        # altrimenti parziale minimo), mai errore
+                        # senza report.
+                        with partial_snapshots_lock:
+                            snapshot = partial_snapshots.get(entity.key)
+                        outcome = (
+                            entity,
+                            self._timeout_partial(
+                                entity,
+                                max(0.0, scan_deadline - started),
+                                snapshot,
+                            ),
+                            "",
+                        )
+                    outcomes.append(outcome)
 
             for entity, data, error in outcomes:
                 node: dict[str, Any] = {
@@ -2483,6 +3039,10 @@ class PivotEngine:
                     "scan_mode": "completa",
                     "is_subdomain": entity.is_subdomain,
                 }
+                if entity.ai_relevance is not None:
+                    node["ai_relevance"] = entity.ai_relevance
+                    node["ai_rationale"] = entity.ai_rationale
+                    node["ai_citations"] = list(entity.ai_citations)
                 if data is None:
                     node["status"] = "error"
                     node["error"] = error
@@ -2547,6 +3107,20 @@ class PivotEngine:
                     else:
                         enqueue(child)
 
+        # entities_discovered nasce prima del ranking IA: riallinea i
+        # campi IA finali per chiave, cosi' JSON/report non restano stale.
+        ai_by_key = {}
+        for wave in ai_waves:
+            for applied in wave.get("applied") or []:
+                ai_by_key[str(applied.get("key"))] = applied
+        for item in discovered:
+            applied = ai_by_key.get(
+                entity_key(str(item.get("type") or ""), str(item.get("value") or ""))
+            )
+            if applied:
+                item["ai_relevance"] = applied.get("relevance")
+                item["ai_rationale"] = applied.get("rationale")
+                item["ai_citations"] = list(applied.get("citations") or [])
         correlations = find_correlations(reports, min_shared=2) if len(reports) >= 2 else []
         for node in nodes:
             if node.get("is_subdomain") and node.get("from_target") in reports and node.get("target") in reports:
@@ -2561,7 +3135,7 @@ class PivotEngine:
                 if any(node["target"] == edge["to"] for node in nodes)
             ],
         )
-        return {
+        result = {
             "mode": "pivot",
             "seeds": [str(seed) for seed in seeds],
             "config": {
@@ -2573,8 +3147,25 @@ class PivotEngine:
                 "subdomain_timeout": config.subdomain_timeout,
                 "workers": config.workers,
                 "type_caps": dict(config.type_caps),
+                "ai_priority": bool(config.ai_priority and self.ai_ranker),
+                "finalization_reserve_seconds": config.finalization_reserve_seconds,
+                "case_ref": config.case_ref,
+            },
+            "ai_priority": {
+                "enabled": bool(config.ai_priority and self.ai_ranker),
+                "mode": (
+                    "l'IA propone pertinenza e motivazioni citate; le "
+                    "regole decidono inclusione, tetti, budget, score e "
+                    "verdetto; riordino solo dentro fasce deterministiche"
+                ),
+                "waves": ai_waves,
+                "applied_total": sum(
+                    len(wave.get("applied") or []) for wave in ai_waves
+                ),
+                "disabled_reason": ai_disabled_reason or None,
             },
             "elapsed_seconds": round(self.clock() - started, 1),
+            "case_ref": config.case_ref,
             "nodes": nodes,
             "edges": edges,
             "entities_discovered": discovered,
@@ -2583,7 +3174,7 @@ class PivotEngine:
             "queue_stats": _queue_stats(nodes, discovered, skipped, discarded),
             "correlations": correlations,
             "graph_centrality": centrality,
-            "network_verdict": network_verdict(nodes, correlations),
+            "network_verdict": network_verdict(nodes, correlations, skipped),
             "stats": {
                 "scanned_ok": sum(1 for n in nodes if n["status"] == "ok"),
                 "scanned_partial": sum(1 for n in nodes if n["status"] == "partial"),
@@ -2594,6 +3185,90 @@ class PivotEngine:
                 "queued_or_scanned": len(nodes),
             },
         }
+        # Sintesi esecutiva/timeline/entita' dai soli dati gia' raccolti.
+        from ..analysis.executive import build_executive_summary, resolve_entities
+        from ..analysis.timeline_extract import extract_timeline, merge_timelines
+        timeline = merge_timelines(*[extract_timeline(report) for report in reports.values()])
+        findings = []
+        for target, report in reports.items():
+            # Punti reali dal verdetto: i finding persistiti non li
+            # portano, i contributi si'. Senza, le prove chiave
+            # executive erano evidenze generiche a punti nulli e i
+            # segnali che hanno mosso il punteggio sparivano (v48).
+            verdict = _mapping(report.get("verdict"))
+            breakdown = _mapping(verdict.get("score_breakdown"))
+            contributions = [
+                item for item in _values(breakdown.get("finding_contributions"))
+                if isinstance(item, Mapping)
+            ]
+            points_by_code = {
+                str(item.get("code") or ""): item.get("counted_points")
+                for item in contributions
+            }
+            seen_codes: set[str] = set()
+            for key in ("findings", "site_findings"):
+                for item in _values(report.get(key)):
+                    if isinstance(item, Mapping):
+                        entry = {"target": target, **dict(item)}
+                        code = str(entry.get("code") or "")
+                        seen_codes.add(code)
+                        if entry.get("points") is None and code in points_by_code:
+                            entry["points"] = points_by_code[code]
+                        findings.append(entry)
+            reasons = [str(r) for r in _values(verdict.get("reasons"))]
+            for item in contributions:
+                code = str(item.get("code") or "")
+                points = item.get("counted_points")
+                if not code or code in seen_codes:
+                    continue
+                try:
+                    points_value = float(points)
+                except (TypeError, ValueError):
+                    continue
+                if points_value <= 0:
+                    continue
+                detail = next(
+                    (r for r in reasons if code.casefold() in r.casefold()),
+                    "",
+                ) or str(item.get("duplicate_or_cap_reason") or "") or (
+                    f"contributo al verdetto: {points_value:.0f} punti "
+                    f"(gruppo {item.get('group') or 'finding'})"
+                )
+                findings.append({
+                    "target": target,
+                    "code": code,
+                    "severity": "medium" if points_value >= 8 else "low",
+                    "confidence": "medium",
+                    "points": points,
+                    "detail": detail,
+                    "source": str(item.get("group") or "verdetto"),
+                    "basis": str(item.get("group") or "verdetto"),
+                })
+        result["timeline"] = timeline
+        result["entity_resolution"] = resolve_entities(correlations)
+        result["executive"] = build_executive_summary({
+            "cover": {"case_ref": config.case_ref, "generated_at": ""},
+            "verdict_summary": {"counts": {}, "network_verdict": result["network_verdict"]},
+            "targets": [
+                {
+                    "target": node.get("target"), "scanned": node.get("status") in {"ok", "partial"},
+                    "score": _mapping(node.get("verdict")).get("score"),
+                    "reasons": _values(_mapping(node.get("verdict")).get("reasons")),
+                }
+                for node in nodes
+            ],
+            "findings": findings,
+            "findings_total": len(findings),
+            "correlations": correlations,
+            "timeline": timeline,
+            "timeline_total": len(timeline),
+            "coverage": [],
+            "errors": [
+                {"target": node.get("target"), "source": "pivot", "message": node.get("error") or node.get("status")}
+                for node in nodes if node.get("status") == "error"
+            ],
+        })
+        return result
 
 
 def _queue_stats(nodes, discovered, skipped, discarded) -> dict[str, Any]:
@@ -2655,6 +3330,12 @@ def render_pivot_tree(result: Mapping[str, Any]) -> str:
         reason = str(node.get("reason") or "")
         if reason and node.get("from_target"):
             lines.append(f"{prefix}{'    ' if is_last else '│   '}    perche': {reason}")
+        if node.get("ai_relevance") is not None:
+            lines.append(
+                f"{prefix}{'    ' if is_last else '│   '}    "
+                f"priorita' IA {node.get('ai_relevance')}/100: "
+                f"{node.get('ai_rationale') or 'motivazione citata nel JSON'}"
+            )
         key = str(node.get("target"))
         if key in seen:
             return
@@ -2674,6 +3355,35 @@ def render_pivot_tree(result: Mapping[str, Any]) -> str:
     )
     for reason in _values(network.get("reasons")):
         lines.append(f"  - {reason}")
+    if network.get("decision_basis"):
+        lines.append(f"Base della decisione: {network.get('decision_basis')}")
+    coverage = _mapping(network.get("coverage"))
+    if coverage:
+        lines.append(
+            "Copertura pertinente: "
+            f"{coverage.get('complete_ok', 0)}/{coverage.get('pertinent_total', 0)} "
+            "scansioni complete con verdetto"
+            + (
+                f"; incomplete: {', '.join(str(x) for x in _values(coverage.get('incomplete_targets'))[:8])}"
+                if coverage.get("incomplete_targets") else ""
+            )
+        )
+    next_checks = _values(network.get("next_checks"))
+    if next_checks:
+        lines.append("Prossime verifiche:")
+        lines.extend(f"  - {item}" for item in next_checks)
+    ai_priority = _mapping(result.get("ai_priority"))
+    if ai_priority.get("enabled"):
+        lines.append(
+            "Cascata IA: "
+            f"{ai_priority.get('applied_total', 0)} priorita' citate applicate "
+            f"in {len(_values(ai_priority.get('waves')))} ondate; "
+            "inclusione/tetti/verdetto restano a regole"
+            + (
+                f"; disattivata dopo fallback: {ai_priority.get('disabled_reason')}"
+                if ai_priority.get("disabled_reason") else ""
+            )
+        )
     stats = _mapping(result.get("stats"))
     lines.append(
         f"Target scansionati: {stats.get('scanned_ok', 0)} ok, "

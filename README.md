@@ -24,7 +24,7 @@ ragioni esplicite, pesi documentati in [`VERDICT_RULES.md`](VERDICT_RULES.md).
   piattaforme crypto e' il pezzo che gli altri tool non hanno.
 - **Red flag del contenuto**: noindex, area clienti, promesse di
   arbitraggio/rendimento, contraddizioni con l'oggetto sociale.
-- **135 sottocomandi, core solo libreria standard**: domini, email,
+- **143 sottocomandi, core solo libreria standard**: domini, email,
   telefoni, username, aziende, wallet crypto, geospaziale, satellite,
   radio, threat intel. Gira anche su iPhone/iSH.
 - **Italiano nativo** in output, errori e guida ([`GUIDA.md`](GUIDA.md)); manuale completo comandi/combinazioni in [`COMANDI.md`](COMANDI.md).
@@ -35,10 +35,9 @@ ragioni esplicite, pesi documentati in [`VERDICT_RULES.md`](VERDICT_RULES.md).
 ## Installazione
 
 ```sh
-pip install osintr            # da PyPI (in preparazione)
 pip install .                 # da sorgente, in questa cartella
 pip install ".[libs]"         # + librerie opzionali di precisione (sotto)
-pip install ".[all]"          # + reportlab PDF, librerie, holehe, socialscan
+pip install ".[all]"          # + PDF/media, librerie, strumenti email/username
 docker build -t osintr . && docker run --rm osintr --demo
 sh install.sh                 # installazione completa con strumenti esterni
 ```
@@ -80,7 +79,7 @@ Casi, timeline, watch e forensics (0.11.0): archivio casi locale
 SQLite (`~/.osintr/cases.db`, `osintr case list|create|show|export`),
 registrazione automatica di scansioni/pivot con `--case-ref`;
 timeline unificata in ogni report (solo date da evidenze, con fonte e
-confidenza) e `osintr timeline from-report`; watch manuale
+confidenza) e `timeline from-report`; watch manuale
 `--watch-check` (diff con severità rispetto allo snapshot precedente,
 nessun daemon); forensics locali `osintr media email --file x.eml`
 (header, SPF/DKIM/DMARC, spoofing, allegati mai aperti) e
@@ -91,7 +90,7 @@ Grafo HTML ed export (0.12.0): report HTML interattivo locale in
 file unico offline (`--html`, `--html-network`, grafo SVG cliccabile
 con filtri/ricerca, finding, timeline, AI separata, hash prove;
 esempio `docs/assets/demo-graph.html`) ed export interoperabili da
-scansione/pivot/caso/file salvati: `osintr export html|stix|misp|csv|jsonl`
+scansione/pivot/caso/file salvati: `osintr export html|stix|misp|csv|json|jsonl|graphml`
 (STIX 2.1 con UUID deterministici e marking TLP, MISP con attributi
 tipizzati, CSV entità/finding/correlazioni, JSONL timeline), anche
 `--export-format` in scansione e `case export --format html|stix|...`.
@@ -167,7 +166,7 @@ non e' una prova di illecito.
 
 ## Licenza
 
-MIT — vedi [`LICENSE`](LICENSE). Copyright (c) 2026 Giorgio Carollo
+MIT — vedi [`LICENSE`](LICENSE), [`NOTICE`](NOTICE) e inventario di rilascio/licenze/dipendenze in [`RELEASE_INVENTORY.md`](RELEASE_INVENTORY.md). Copyright (c) 2026 Giorgio Carollo
 (EzraeIT). Uso lecito e responsabile a carico di chi lo usa.
 
 ---
@@ -177,16 +176,16 @@ MIT — vedi [`LICENSE`](LICENSE). Copyright (c) 2026 Giorgio Carollo
 ```sh
 osintr esempio.com --pdf
 osintr esempio.com --no-analyze              # salta la sintesi AI
-osintr esempio.com --output ./report_esempio     # cartella di output
+osintr esempio.com --output ./report_caso     # cartella di output
 osintr --pivot esempio.com                  # pivot automatico a cascata con verdetto di rete
 osintr esempio.com --follow-leads            # segue le diramazioni (solo domini)
 osintr esempio.com --diff                    # mostra solo cosa è cambiato
 osintr --correlate                           # correla i report già salvati
 osintr --report ./osint_reports/esempio.com_20260101_120000.json
-osintr --targets banca-esempio.com.br "Nome Cognome" +558530000001 22.333.444/0001-81 --pdf-network rete.pdf --pdf-ofac --analyst "Analista" --case-ref CASO-001
-osintr_ext addr <indirizzo-wallet> --ofac
-.venv/bin/python -m unittest discover -s tests -v   # suite completa (1088 test, 0 fallimenti; 14 saltati: test live con OSINTR_LIVE_TESTS=1 e test che richiedono dipendenze opzionali)
-python3 -m unittest discover -s tests -v   # senza venv: 1088 test, 35 saltati (test di rendering PDF senza reportlab/pypdf e altri); 0 fallimenti, vedi sezione Test)
+osintr --targets qzxbank.com.br "Nome Cognome" +558540000001 22.333.444/0001-81 --pdf-network rete.pdf --pdf-ofac --analyst "Analista" --case-ref CASO-001
+osintr_ext addr 0x1111111111111111111111111111111111111111 --ofac
+.venv/bin/python -m unittest discover -s tests -v   # suite completa offline (test live solo con OSINTR_LIVE_TESTS=1)
+python3 -m unittest discover -s tests -v   # senza venv: alcuni test PDF/opzionali possono essere saltati
 ```
 
 ### Pivot automatico
@@ -291,8 +290,8 @@ python3 -m osintr geo insar --coordinate "38.2699,-0.7126"
 python3 -m osintr radio opencellid --mcc 222 --mnc 1 --lac 1 --cid 1
 python3 -m osintr threat cve CVE-2021-44228
 python3 -m osintr threat edgar Apple
-python3 -m osintr threat regulators cripto-esempio.com
-python3 -m osintr threat portugal 500000000
+python3 -m osintr threat regulators alfacripto.com
+python3 -m osintr threat portugal 512345678
 ```
 Sintassi verificata il 10 dicembre 2026 con esecuzione reale: `geo distance`
 restituisce 476.885 km Milano-Roma; `radio triangulate` rifiuta senza
@@ -303,7 +302,7 @@ I 9 sottocomandi aggiunti l'11 dicembre 2026 (`threat abusech`,
 `geo overpass`, `geo mapillary`, `satellite download`,
 `social maigret`, `social sherlock`) sono verificati live sul VM di
 lavoro: `threat abusech example.com` → `malicious: false`;
-`threat crtsh example.com` → 10 sottodomini; `threat crtsh --org "ESEMPIO
+`threat crtsh example.com` → 10 sottodomini; `threat crtsh --org "QZX
 LOTTERIA LTDA"` → 0 certificati (nessun certificato con quel nome);
 `threat harvester example.com` → 0 email del dominio (l'email del
 banner di theHarvester non viene contata); `satellite download` su Roma
@@ -351,7 +350,7 @@ codice) e ampliamento TECHINT (circa 35 nuove firme tecnologie da
 header/cookie/meta/HTML già raccolti, nessuna richiesta aggiuntiva).
 OpenCelliD (celle telefoniche) richiede la chiave gratuita
 `OPENCELLID_API_KEY` con registrazione: verificato live fino al 401
-senza chiave, modulo dormiente finché l'utente non crea l'account.
+senza chiave, modulo dormiente finché Giorgio non crea l'account.
 Wizard: 24 slot chiave, 23 attive. SIGINT/COMINT/ELINT vera/MASINT/
 HUMINT restano non integrabili (intercettazioni, sensori, fonti umane:
 servono autorità e infrastrutture statali). Dettagli in `GUIDA.md`
@@ -428,7 +427,7 @@ nell'intestazione del PDF. Compatibilità: `--targets` con soli domini si
 comporta come prima.
 
 ```sh
-python3 -m osintr --targets banca-esempio.com.br ce.qzx lotteria.example lotto-esempio.com.br "Tiago Esempio" "Ana Esempio Lima" amministrazione@yahpo.com.br +558530000001 "Mario Esempio" 22.333.444/0001-81 33.444.555/0001-81 44.555.666/0001-81 PT46000700000000000000001 TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj 0x1111111111111111111111111111111111111111 0x2222222222222222222222222222222222222222 +5585990000002 --pdf-network rete_esempio.pdf --pdf-ofac --analyst "Analista" --case-ref ESEMPIO-CTA-001 --no-analyze --output ./report_esempio
+python3 -m osintr --targets qzxbank.com.br ce.qzx lotteria.example sorte10.com.br "Paulo Sintetico" "Ana Sintetica Lima Silva" amministrazione@esempio.invalid +558540000001 "Marco Sintetico" 22.333.444/0001-81 33.444.555/0001-81 44.555.666/0001-81 PT50000000000000000000001 TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj 0x1111111111111111111111111111111111111111 0x2222222222222222222222222222222222222222 +5585999990002 --pdf-network rete_caso_cta.pdf --pdf-ofac --analyst "Analista" --case-ref CASO-CTA-001 --no-analyze --output ./report_caso
 ```
 
 Sintassi verificata il 10 dicembre 2026: il comando viene accettato dal
@@ -436,12 +435,11 @@ parser (17 target, tipi verificati uno a uno) e la scansione combinata è
 stata eseguita end-to-end con scanner finti offline (17 report salvati,
 1 identificativo condiviso trovato, PDF di rete valido). La scansione reale
 dei target sopra non è stata eseguita in questa verifica: richiede rete e,
-per i connettori a chiave, le chiavi dell'utente.
+per i connettori a chiave, le chiavi di Giorgio.
 
 Triangolazione e movimenti NON fanno parte di questa scansione: richiedono
 dati di celle/posizioni in possesso legittimo e restano comandi separati con
-gate di autorizzazione (`osintr radio triangulate`, `osintr movement
-reconstruct`).
+gate di autorizzazione (`radio triangulate`, `movement reconstruct`).
 
 ## Verifica dati statici e chiavi provider (fase 3, 10 dicembre 2026)
 
@@ -468,7 +466,7 @@ reconstruct`).
 
 ## Analisi Gemini robusta (10 dicembre 2026)
 
-Nella scansione ESEMPIO l'analisi Gemini è fallita in 2 scansioni su 13,
+Nella scansione QZX l'analisi Gemini è fallita in 2 scansioni su 13,
 sempre con 503 su tutti i modelli e senza alcun retry. Ora
 `osintr/sources/gemini.py` ritenta: primo giro su tutti i modelli con
 1 s di attesa tra un modello e l'altro, poi — solo per i fallimenti
@@ -489,7 +487,7 @@ La lista dei modelli si sovrascrive con la variabile d'ambiente
 
 ## Correzioni al rapporto di rete e alla correlazione telefonica (10 dicembre 2026)
 
-Il PDF di rete dell'indagine ESEMPIO (`rete_esempio.pdf`) aveva errori di
+Il PDF di rete dell'indagine QZX (`rete_caso_cta.pdf`) aveva errori di
 layout e di contenuto, e la correlazione perdeva un collegamento forte.
 Corretto il **generatore** (`osintr/presentation/network_pdf.py` e i moduli
 che usa), non il PDF: così ogni rapporto futuro nasce corretto.
@@ -508,7 +506,7 @@ che usa), non il PDF: così ogni rapporto futuro nasce corretto.
   comunque restituito dati (es. `additional_scan_engines`: Shodan ok,
   Censys/Netlas in errore) risulta "dati trovati" con dettaglio
   "Dati parziali".
-- **Scheda banca-esempio**: il finding HIGH "nessun soggetto giuridico
+- **Scheda qzxbank**: il finding HIGH "nessun soggetto giuridico
   dichiarato" è spiegato (riferito al contenuto visibile del sito; la
   società nella scheda viene dal registro pubblico); l'intestazione mostra
   il nome della società invece del CNPJ nudo.
@@ -520,16 +518,16 @@ che usa), non il PDF: così ogni rapporto futuro nasce corretto.
   provider tradotti in italiano chiaro (Censys dismesso il 30 settembre
   2026, quota Netlas esaurita).
 - **Schede CNPJ**: tutti i soci/amministratori con ruolo, non solo quelli
-  dirigenziali (123 EXEMPLO: 11 soci; ESEMPIO LOTTERIA EXEMPLO SPE: 4).
-- **Ortografia**: la discrepanza tra il nome del target ("Ana Esempio
-  Bezerra Lima") e il nome registrato ("ANA ESEMPIO LIMA") è
+  dirigenziali (123 EXEMPLO: 11 soci; QZX LOTTERIA EXEMPLO SPE: 4).
+- **Ortografia**: la discrepanza tra il nome del target ("Ana Sintetica
+  Bezerra Lima") e il nome registrato ("ANA SYNTHETICA LIMA SILVA") è
   segnalata nel rapporto.
 - **Correlazione telefonica** (`osintr/analysis/correlation.py`): i
   telefoni sono normalizzati (solo cifre, forma canonica con prefisso 55
   per i numeri brasiliani) e confrontati con i campi telefono dei
   registri (`ddd_telefone_1`, `telefone_1`); i numeri segnaposto (tutti
-  zeri o stessa cifra) sono esclusi. Ora il telefono +558530000001 risulta
-  collegato FORTE a 123 EXEMPLO PARTICIPACOES LTDA e ESEMPIO LOTTERIA EXEMPLO SPE
+  zeri o stessa cifra) sono esclusi. Ora il telefono +558540000001 risulta
+  collegato FORTE a 123 EXEMPLO PARTICIPACOES LTDA e QZX LOTTERIA EXEMPLO SPE
   LTDA. Test in `tests/test_phone_correlation.py` (11 test) e
   `tests/test_network_pdf_fixes.py` (13 test, di cui 3 di rendering PDF).
 - **Rigenerazione offline** (`osintr/use_cases/scan_case.py`):
@@ -539,7 +537,7 @@ che usa), non il PDF: così ogni rapporto futuro nasce corretto.
   rete si rigenera dagli stessi JSON senza nuova scansione. Limite noto:
   i finding visti solo dal vivo (cookie Wix non persistiti, analisi
   JS/economica) non sono ricostruibili, quindi nel PDF rigenerato
-  banca-esempio risulta MEDIUM invece di HIGH (il finding HIGH resta il primo
+  qzxbank risulta MEDIUM invece di HIGH (il finding HIGH resta il primo
   della lista); il 4° finding mostrato diventa INF_EXPOSED_PORTS (porta
   445 nota a Shodan) al posto di WEB_COOKIES.
 
@@ -568,7 +566,7 @@ che usa), non il PDF: così ogni rapporto futuro nasce corretto.
 | `osintr/domain/`, `osintr/persistence/`, `osintr/ports/` | Modello di dominio, archiviazione, interfacce (port) |
 | `osintr/use_cases/`, `osintr/presentation/` | Casi d'uso (scansione, correlazione, forense) e report (PDF, Markdown, terminale) |
 | `osintr/testing/` | Demo e fake per selftest offline |
-| `tests/` | Suite `unittest` (1088 test, 14 saltati con il venv del progetto, solo stdlib, nessun accesso di rete nella suite normale) |
+| `tests/` | Suite `unittest` completa (solo stdlib nel core, nessun accesso di rete nella suite normale; esempi docs verificati automaticamente) |
 | `tests/test_live.py` | **Nuovo (solidità).** Suite live separata su servizi gratuiti senza chiave (BrasilAPI, RDAP, crt.sh, Nominatim, OFAC); eseguita solo con `OSINTR_LIVE_TESTS=1` |
 | `osintr/providers/errors.py` | **Nuovo (solidità).** Traduzione centralizzata degli errori provider in italiano chiaro |
 | `osintr/persistence/reports.py` | **Nuovo (solidità).** `persist_site_findings`: salva tutti i finding di sito nel JSON del target |
@@ -586,7 +584,7 @@ che usa), non il PDF: così ogni rapporto futuro nasce corretto.
 ## Esempi dei nuovi moduli
 
 ```python
-from osintr.geospatial import haversine_km, validate_geojson
+from osintr.geospatial import Coordinate, haversine_km, validate_geojson
 from osintr.geospatial.formats import parse_kml, parse_gpx
 from osintr.validation import validate_iban, normalize_e164
 from osintr.radio import validate_cell_record
@@ -597,7 +595,7 @@ from osintr.dataset import validate_schema, deduplicate_dataset
 from osintr.threatintel import analyze_ioc
 from osintr.reporting import ReportEngine
 
-km = haversine_km(45.4642, 9.1900, 41.9028, 12.4964)  # Milano-Roma
+km = haversine_km(Coordinate(45.4642, 9.1900), Coordinate(41.9028, 12.4964))  # Milano-Roma
 print(validate_iban("IT60X0542811101000000123456"))
 print(analyze_ioc("http://esempio-sospetto.xyz/login"))
 
@@ -673,7 +671,7 @@ mai per i target di scansione; la guardia anti-SSRF
 resta attiva per tutto il resto. Sul VM di lavoro la verifica live
 (`osintr --ai-test`) può ora riuscire impostando la variabile con
 l'URL del proxy di egresso del VM. Senza la variabile il comportamento
-è invariato e la verifica va fatta sul dispositivo dell'utente, con
+è invariato e la verifica va fatta sul dispositivo di Giorgio, con
 `osintr --gemini-test` (atteso: `Gemini: OK`, modello
 `gemini-3.5-flash-lite`).
 
@@ -730,8 +728,8 @@ nei JSON; il testo grezzo originale resta in `dettaglio_tecnico`.
 i cookie Set-Cookie e il testo visibile del sito (fino a 20.000 caratteri);
 `persist_site_findings` salva i finding di sito nel JSON del target, e la
 rigenerazione offline li rilegge come autoritativi. Le scansioni future non
-perdono più finding. Limite onesto sui dati ESEMPIO già raccolti: i cookie Wix
-del PDF live non erano in nessun JSON, quindi nel PDF rigenerato banca-esempio
+perdono più finding. Limite onesto sui dati QZX già raccolti: i cookie Wix
+del PDF live non erano in nessun JSON, quindi nel PDF rigenerato qzxbank
 resta MEDIUM (3 dei 4 finding originali) invece di HIGH — e anche con il
 finding cookie il punteggio sarebbe 6.9, sotto la soglia HIGH di 7.0,
 perché l'HIGH live dipendeva anche da finding su pagine legali/JS i cui
@@ -742,7 +740,7 @@ ora produce un vero rapporto: copertina (titolo, pratica, analista, data,
 versione, numero target), indice con numeri di pagina reali, mappa della
 rete disegnata con ReportLab (17 nodi, archi continui per gli identificativi
 FORTI, tratteggiati per quelli DA VERIFICARE, legenda), fonti citate per
-ogni affermazione di rischio, sezioni a pagina nuova. Il PDF ESEMPIO rigenerato
+ogni affermazione di rischio, sezioni a pagina nuova. Il PDF QZX rigenerato
 dagli stessi JSON ha 13 pagine (era 11) ed è in `Archivio_corretto.zip`.
 Rigenerazione senza nuova scansione:
 
@@ -801,7 +799,7 @@ valide: **Groq OK** (`openai/gpt-oss-120b`, 0,6 s, risposta ricevuta),
 **OpenRouter OK** (router `openrouter/free` -> modello
 `meta/muse-ember-1.1:free`, 2,0 s, risposta ricevuta). La verifica con
 il client del tool (`osintr --ai-test`) va fatta sul dispositivo di
-Analista, dove non c'è il proxy: atteso `Gemini: OK` (già verificato il
+Giorgio, dove non c'è il proxy: atteso `Gemini: OK` (già verificato il
 10 dicembre 2026 con `gemini-3.5-flash-lite`), `Groq: OK` e
 `OpenRouter: OK`.
 
@@ -834,7 +832,7 @@ EXIF reale da un file fornito (GPS, data/ora, fotocamera) e, se c'è
 il GPS, restituisce un record di posizione (affidabilità 0.85, stessa
 dei GPS) riutilizzabile da ricostruzione movimenti e mappa.
 
-**Open-Meteo (senza chiave).** `osintr movement from-geotags --weather`
+**Open-Meteo (senza chiave).** `osintr movement from-geotags --file geotags.json --output posizioni.json --weather`
 aggiunge a ogni geotag convertito il contesto meteo del giorno e del
 luogo (temperature, precipitazioni, vento, quota): "che tempo faceva
 lì, allora". L'archivio parte dal 1940.
@@ -887,12 +885,13 @@ Base solida v0.16.0 preservata per rollback. Aggiunte complete, opt-in/offline d
 
 | Scenario | Comando | Quando usarlo | Limiti |
 |---|---|---|---|
-| Registri paesi | `osintr registries list` | Vedere FR/NO/FI/CZ/PL/CH, regolatori, licenze e limiti | CH/Zefix dormiente senza credenziali gratuite UFRC |
+| Registri paesi | `osintr registries list` | Vedere FR/NO/FI/CZ/PL/EE/CH, regolatori, licenze e limiti | CH/Zefix dormiente senza credenziali gratuite UFRC |
 | Registro FR | `osintr registries search --country FR --id 380129866` | SIREN/SIRET/P.IVA o nome, fonte ufficiale Annuaire Entreprises | Omonimia possibile, nessuna attribuzione |
 | Registro NO | `osintr registries search --country NO --id 923609016` | Organisasjonsnummer/nome Brønnøysund | Dirigenti non riportati |
 | Registro FI | `osintr registries search --country FI --id 0112038-9` | Business ID/nome PRH YTJ | Attribuzione PRH, codici stato grezzi |
 | Registro CZ | `osintr registries search --country CZ --id 00177041` | ICO/nome ARES | Organi non riportati |
 | Registro PL | `osintr registries search --country PL --id 0000028860 --register P` | KRS imprese/associazioni | Nessuna ricerca nome API, rimando manuale |
+| Registro EE | `osintr registries search --country EE --id 12345678` | Codice registro/nome e-Business Register RIK (ricerca portale) | Solo dati base, entita' cancellate non restituite, nessun SLA |
 | Dataset rischio fonti | `osintr risk-datasets sources` | OFAC/EU/UK/UN ufficiali dichiarate | Nessun download automatico, conversione schema v1 |
 | Dataset rischio elenco | `osintr risk-datasets list --category sanzioni --limit 50` | Voci locali filtrate | Copia locale puo' essere vecchia/parziale |
 | Dataset rischio valida | `osintr risk-datasets validate etichette.json` | Prima import | Schema v1 |
@@ -902,7 +901,7 @@ Base solida v0.16.0 preservata per rollback. Aggiunte complete, opt-in/offline d
 | Dataset rischio check | `osintr risk-datasets check "Nome Esempio" --country IT` | Matching esatto/normalizzato/identificativo | Mai fuzzy, omonimia dichiarata |
 | Grafo analitica | `osintr graph analyze --file rete.json --format text` | Centralita', cluster, componenti, ponti | Non prova proprieta'/controllo/illecito |
 | Grafo percorso | `osintr graph path --file rete.json esempio.com 11222333000181` | Percorso prova piu' breve, anello debole | Arco debole limita conclusione |
-| Report caso | `osintr case report ESEMPIO-FULL-157 --html caso.html --pdf caso.pdf` | Dossier completo offline | PDF richiede reportlab, HTML sempre offline |
+| Report caso | `osintr case report CASO-FULL-157 --html caso.html --pdf caso.pdf` | Dossier completo offline | PDF richiede reportlab, HTML sempre offline |
 | Watch piano | `osintr watch plan esempio.com --case-ref CASO-001 --interval daily --time 08:41 --platform ish` | Piano cron/launchd/iSH locale | Nessuna installazione/daemon/invio automatico; iOS niente cron background |
 | Watch riepilogo | `osintr watch summary --case-ref CASO-001` | Cambiamenti/alert locali ordinati | Solo dati locali |
 | Doctor live elenco | `osintr doctor-live list` | Catalogo 53 fonti senza rete | Pagati/scelti esclusi dichiarati |
@@ -934,13 +933,13 @@ Fix compatibilita' Python 3.10: rimossa l'unica sintassi PEP 701 (backslash in e
 
 ## Novita 0.18.1
 
-Fix `identity wildcard` bloccato su iSH-AOK: progresso immediato in italiano su stderr, timeout duro per sonda (default 4 s, `--timeout` per sonda non per query), query parallele in thread daemon, prompt sempre restituito senza Ctrl+C anche se un resolver resta appeso. Fallback dichiarato Google DoH -> Cloudflare DoH -> DNS sistema (solo indirizzi globali; vuoto sistema non definitivo). NXDOMAIN/nessun record DoH sono risposte definitive, rete/timeout danno `unavailable` onesto, non assenza wildcard. Corrette risposte CNAME DoH. Ghost/providers invariati. Test mock resolver bloccato in `tests/test_regression_0181_wildcard.py`. Comando: `osintr identity wildcard cripto-esempio.com`.
+Fix `identity wildcard` bloccato su iSH-AOK: progresso immediato in italiano su stderr, timeout duro per sonda (default 4 s, `--timeout` per sonda non per query), query parallele in thread daemon, prompt sempre restituito senza Ctrl+C anche se un resolver resta appeso. Fallback dichiarato Google DoH -> Cloudflare DoH -> DNS sistema (solo indirizzi globali; vuoto sistema non definitivo). NXDOMAIN/nessun record DoH sono risposte definitive, rete/timeout danno `unavailable` onesto, non assenza wildcard. Corrette risposte CNAME DoH. Ghost/providers invariati. Test mock resolver bloccato in `tests/test_regression_0181_wildcard.py`. Comando: `osintr identity wildcard alfacripto.com`.
 
 ## Novita 0.18.10
-Ponte nome/marchio -> registro Brasile (v0.18.10): lo scanner nome societa' interroga la ricerca pubblica gratuita Casa dos Dados sulla base aperta Receita Federal (POST api.casadosdados.com.br/v5/public/cnpj/pesquisa, filtro nome_empresa, senza chiave; verificata live 2026-12-15). Candidati CNPJ accettati in cascata solo con match forte (ragione sociale/nome fantasia contiene tutti i token del nome, o match esatto); totale ambiguo >20 senza match esatto, match deboli e nomi generici restano dichiarati degraded/skipped con motivo, nessun CNPJ inventato e nessuna omonimia scansionata. Varianti LOTTERIA/LOTERIA provate; ATIVA prima, poi senza filtro situazione. La scheda completa (soci, telefono) arriva dalla cascata sul CNPJ via BrasilAPI/Minha Receita; soci riscoperti in piu' societa' salgono in coda e il tetto per tipo si applica alla selezione. Flag coverage societa' allineato (fonti decisive web_search/brazil_name_search, degraded = copertura insufficiente). Mappa PDF di rete: archi di provenienza pivot (blu puntinato, con lista) distinti dalle correlazioni. Regressione tests/test_brazil_name_bridge_01810.py.
+Ponte nome/marchio -> registro Brasile (v0.18.10): lo scanner nome societa' interroga la ricerca pubblica gratuita Casa dos Dados sulla base aperta Receita Federal (POST api.casadosdados.com.br/v5/public/cnpj/pesquisa, filtro nome_empresa, senza chiave; verificata live 2026-12-15). Candidati CNPJ accettati in cascata solo con match forte (ragione sociale/nome fantasia contiene tutti i token del nome, o match esatto); totale ambiguo >20 senza match esatto, match deboli e nomi generici restano dichiarati degraded/skipped con motivo, nessun CNPJ inventato e nessuna omonimia scansionata. Varianti LOTTERIA/LOTERIA provate; ATIVA prima, poi senza filtro situazione. La scheda completa (soci, telefono) arriva dalla cascata sul CNPJ via BrasilAPI/Minha Receita; soci riscoperti in piu' societa' salgono in coda e il tetto per tipo si applica alla selezione, cosi' amministratori e soci comuni non vengono tagliati dai soci di una sola societa'. Flag coverage societa' allineato (fonti decisive web_search/brazil_name_search, degraded = copertura insufficiente). Mappa PDF di rete: archi di provenienza pivot (blu puntinato, con lista) distinti dalle correlazioni. Simulazione da fixture anonimizzate: depth2 10 nodi pertinenti con 4 CNPJ societa' collegate e telefono condiviso; depth3 raggiunge amministratori/soci comuni e telefoni registrati. Regressione tests/test_brazil_name_bridge_01810.py.
 
 ## Novita 0.18.9
-Cascata pivot senza rumore: menzioni/review, JS esterni e ICIJ su acronimo non generano target; verdetto rete solo rami pertinenti. Dettaglio in CHANGELOG.md.
+Cascata pivot senza rumore: menzioni/review dorking, JS esterni e match ICIJ su acronimo breve non generano target; username verificato depth1 prima dei rami deboli; verdetto rete solo su rami pertinenti; dorking vuoto dichiarato degraded. Dettaglio in CHANGELOG.md.
 
 ## Novita 0.18.8
 Relevance gating cascata pivot: societa' candidate da fonti deboli (ICIJ/GLEIF/EDGAR/regolatori/dorking/darkweb/tool esterni) entrano in coda solo con token distintivo condiviso col contesto (target + antenati cascata + marchi strutturati), oppure token generici (CLUB/LOTERIA/GROUP) + paese coerente, oppure dominio/identificatore collegato. Omonimie su soli token generici scartate in `discarded_entities` con motivo (token condivisi, paese candidato/contesto). Registro, partner soci e societa' collegate strutturate restano esenti: mai perse dal cancello. Comando invariato.
@@ -951,5 +950,47 @@ Cascata pivot vera: da un dominio parcheggiato entrano in coda anche handle e ti
 ## Novita 0.18.6
 Correlazioni provvisorie con revisione citata (identificatore uguale non prova identita') ed errore anti-bot/blocco separato dal verdetto (coverage.source_outcomes/blocked_sources). Checklist gh secure: GH_SECURE_CHECKLIST.md.
 
+## Novita 0.18.17
+Sicurezza/prestazioni: redirect cross-origin o downgrade senza Authorization/cookie/chiavi API; host IP numerici non canonici rifiutati e IPv4 incorporati in NAT64/6to4/Teredo/mapped validati; download dataset e Copernicus HTTPS con DNS pinnato, token non inoltrato cross-host, screenshot evidence solo urlscan.io HTTPS. Cache/report non conservano header firmati, URL pre-firmati, Basic/cookie/JSON segreti. Prestazioni senza ridurre copertura: cache DNS validata 60s, contesto TLS riusato, throttle per-host atomico in parallelo, cache SQLite WAL. Regressione tests/test_security_perf_01817.py, solo sintetici.
+
+## Novita 0.18.16
+Audit domini/crypto/telefono/email: postura email da DNS pubblico senza chiave (`email_auth`: MX/null-MX, SPF, DMARC, MTA-STS, TLS-RPT, CAA, BIMI; DKIM dichiarato non determinabile senza selettore/messaggio; assenza solo da risposta definitiva, guasti resolver = lacuna copertura; finding aggregato debole EMAIL_AUTH_WEAK +3). Senza dnspython i record non-A usano fallback DoH gratuito (TXT/MX/CAA inclusi) o errore onesto, mai vuoti falsi. Crypto: famiglie XRP (XRPL pubblico) e Stellar/XLM (Horizon) verificate live 2026-12-15 con indirizzi sintetici (conto inesistente = not-activated, non errore), checksum XRP/XLM/EIP-55/segwit validati, LTC/DOGE/SOL/XRP/XLM classificati e scansionati in cascata, estrazione sito checksum-aware per tutte le famiglie. Email: validazione rigorosa (punti/label/TLD/IDNA punycode), analisi locale disposable/free integrata nello scanner (EMAIL_DISPOSABLE +8). Telefono: validazione stdlib sempre affiancata a phonenumbers, zero iniziale fissi preservato, carrier con caveat portabilita', fiducia verdetto solo se numero valido (non solo possibile). Regressione tests/test_domain_crypto_contact_01816.py, solo sintetici.
+
+## Novita 0.18.15
+Report caso: prima pagina/sintesi esecutiva limitata, timeline con precisione anno/mese/giorno/ora, risoluzione entita' con omonimie/infrastruttura condivisa distinte e confidenza evidenza calibrata 0-100 con fattori. Collegamenti non attribuiscono identita'/proprieta'; confidenza = solidita' della prova, non probabilita' di illecito.
+
+## Novita 0.18.14
+Registro Estonia EE (e-Business Register RIK, ricerca pubblica senza chiave verificata live 2026-12-15 per nome/codice esatto/vuoto; solo dati base, entita' cancellate non restituite, nessun SLA: dichiarato). Audit altre fonti gratuite: Lituania JAR HTTP 500 e Slovacchia RPO HTTP 503 alla verifica live, non integrate; Danimarca/Irlanda/Svezia/Croazia richiedono credenziali gratuite, fuori finche' non ci sono. Stabilita' ripresa pivot: checkpoint con impronta seed/opzioni/versione, scadenza 7 giorni, report riusati solo se nella cartella output, completi e coerenti target/tipo (scarti dichiarati); checkpoint cancellato a cascata completata e file _parziale rimosso a scansione completa. Regressione tests/test_registries_checkpoint_01814.py, solo fixture sintetiche. Audit finale: impronta checkpoint include fast/preset/plugin/tool esterni/cache/evidence (report fast mai riusato in full), checkpoint conservato se cascata incompleta, data futura/tipo mancante scartati; verdetto rete PULITO vietato con target saltati per budget/tetto o score incoerente; chiavi candidato IA lunghe via ID brevi K1..; EE status non-OK = errore e zero iniziale codice preservato, help registries include EE; test install ermetici (-S), phone/PDF robusti a versioni librerie. Regressione tests/test_audit_finale_01814.py.
+
+## Novita 0.18.13
+Audit cascata IA e giudizio rete: pertinenza NaN/infinita/fuori range scartata senza crash; prompt IA mai troncato (citazioni come ID brevi ritradotti in riferimenti esatti, candidati omessi dichiarati e riproposti); timeout IA limitato dal budget residuo e circuit breaker dopo errore/timeout (niente chiamate ripetute/thread sovrapposti); riscoperta trasversale invalida pertinenza IA stale; entities_discovered riallineate ai campi IA finali. Verdetto rete: PULITO solo con copertura pertinente completa (errori/parziali/senza verdetto lo vietano), score malformati robusti, correlazioni forti deduplicate, coverage/decision_basis/next_checks espliciti. Report pivot mostra priorita' IA per nodo, sintesi ondate, copertura e prossime verifiche. Regressione tests/test_ai_cascade_audit_01813.py, solo fixture sintetiche.
+
+## Novita 0.18.12
+Cascata pivot assistita da IA (opt-in con --ai-pivot o --ai-advanced): durante la cascata l'IA propone pertinenza 0-100, motivazione e citazioni per i target gia' scoperti e ammessi dalle regole; il motore valida chiavi e citazioni (inventate = proposta scartata) e riordina solo dentro fasce deterministiche (profondita', forza, classe identificatore). Inclusione, tetti per tipo, budget, score e verdetto restano a regole; senza IA, in errore o timeout (45s) ordine a regole identico. Registro in ai_priority (ondate, applicate, scartate, provider). Test tests/test_ai_cascade_01812.py, solo fixture sintetiche.
+
 ## Novita 0.18.11
 Fixture e documentazione anonimizzate: rimossi da codice, tests, script, docs, esempi e PDF nomi/siti/persone e identificatori dei casi di prova reali; sostituiti con entita' sintetiche equivalenti (checksum validi per CNPJ/NIF/IBAN/wallet, score e comportamento preservati). Test live su target pubblici generici. Nuovo guard tests/test_no_real_identifiers_01811.py: scan pacchetto/nomi file/PDF contro hash SHA-256 di identificatori noti, senza valori reali leggibili nel test.
+
+> v0.18.20: export JSON modello grafo versionato e GraphML (Gephi/yEd) in scansione/offline/caso, --csv-section anche in scansione; CSV neutro contro formula injection, JSON/JSONL con redazione ricorsiva e niente NaN/infiniti. Report HTML accessibili: skip link, focus visibile, nodi descritti/aria-pressed, live region filtri/dettaglio, tabelle caption/scope, reduced-motion/forced-colors.
+> v0.18.19: qualita' dati — duplicati e alias della stessa catena di dati (RDAP/WHOIS, mirror di registro, sito/homepage) contano una volta; indipendenza = famiglie di provenienza distinte verificate dai dati persistiti, contraddizioni deduplicate e mostrate in sintesi esecutiva (sezione data_quality), dedup finding/correlazioni/timeline normalizzato.
+> v0.18.18: errori CLI brevi in italiano con suggerimento typo, valori fuori range rifiutati, doctor con probe parallele e controllo scrivibilita output, install con quoting sicuro percorsi.
+
+> v0.18.39: Correzioni dal test v48 sul telefono: budget pivot totale incluso seed, target scoperti e sintesi IA finale (riserva finalizzazione, seed al massimo 40% del budget se la cascata puo' scoprire target, sintesi IA con deadline dura nel budget); chiusura rapida per nome DNS che non risolve (fonti dipendenti dal sito vivo saltate con motivo, passive storiche raccolte); report parziale sempre persistito in timeout anche senza snapshot (username incluso, nodo partial con verdetto provvisorio); fallback schema ai-advanced (sintesi non ancorata scartata, sezioni valide salvate, sintesi deterministica citata); case_ref propagato a executive e prove chiave dai contributi reali del verdetto (evidenze generiche SRC_* fuori dalle prove chiave). Regressione tests/test_v48_budget_dns_ai_01839.py, solo sintetici. Nessuno zip e nessuna pubblicazione GitHub in questa fase.
+
+> v0.18.38: Concorrenza/thread/cache/database: singleflight GET cache HTTP e DNS/TLS/GreyNoise, chiave cache sensibile a varianti header, statistiche atomiche, righe cache malformate scartate, pruning/tetti memoria, chiusura cache thread-safe; database casi con connessioni chiuse, WAL/busy-timeout, indici, upsert atomico e snapshot coerente; timeout fonti dominio dall'avvio reale con cancellazione cooperativa dei task in coda, batch pivot con deadline budget, guard DoH per-thread, throttle atomici crt.sh/VirusTotal, copie difensive cache in memoria. Regressione tests/test_concurrency_cache_db_01838.py, solo sintetici. Nessuno zip e nessuna pubblicazione GitHub in questa fase.
+> v0.18.35: documentazione/esempi sintetici verificati automaticamente in suite — esempi Python eseguiti offline, JSON parsati, sintassi shell, comandi documentati parsati dai parser reali, link interni e tabelle Markdown controllati, versione e conteggio sottocomandi allineati al codice. Audit bug docs: esempio haversine con Coordinate, bbox negativo con --bbox=..., pipe escapati nelle tabelle, placeholder shell quotato, conteggi/versioni obsolete rimossi, email esempio su dominio riservato, esempio plugin con consenso esplicito. Solo sintetici.
+> v0.18.34: qualita' codice mirata senza refactor — rimossi 41 import inutilizzati verificati (nessun re-export), guard statico in suite (grammatica Python 3.10 su codice/tests/script, niente except nudi/default mutabili/==None/definizioni duplicate/eval/exec/pickle/shell=True/verify=False, import inutilizzati nel pacchetto), config ruff/mypy anti-bug in pyproject applicata anche senza tool installati. Solo sintetici nei test.
+> v0.18.33: spiegazioni IA citate — affermazioni/limiti/sintesi con citazioni validate, identificatori non ancorati e verdetto/punteggio contraddetti scartati, fonte saltata mai raccontata pulita; entita'/pivot solo ID noti, probabile senza corroborazione declassato; evidenze provider redatte, JSON valido potatura strutturale, dati non fidati anti prompt-injection. Solo sintetici nei test.
+> v0.18.32: Geo/indirizzi/coordinate prudenti: Nominatim valuta fino a 5 candidati con componenti civico/via/CAP/localita'/paese, precisione e stato corroborated/plausible/ambiguous/inconclusive (ambiguita' mai paese sbagliato dal primo risultato, identita' mai attribuita); coordinate bool/NaN e DMS contraddittori rifiutati, bounding box antimeridiano, griglia ai bordi, GeoJSON GeometryCollection/bbox/CRS, KML/GPX/CSV con limiti e DTD rifiutata, mappe centrate/antimeridiano, geotag esterni ambigui rifiutati e accuracy non sotto raggio luogo. Solo sintetici nei test.
+> v0.18.31: Societa'/amministratori/soci normalizzati (ruolo reale, presente nel registro vs cessato dichiarato, date ingresso/uscita, rappresentante legale annidato, socio persona giuridica, omonimia mai identita'); timeline ingresso/nomina/uscita, watch/confronto con cambi soggetti e caveat cessazione non provata. Solo sintetici nei test.
+> v0.18.30: Username/social anti-omonimia: nuovo classificatore deterministico (specificita' handle generico/corto, esatto/variante/somiglianza visiva, corroborazioni link ufficiale/reciproco e identificatori pubblici condivisi, conflitti, inconcludenti separati da assenza; identita' mai attribuita). Scanner username espone social_matching e annota i contatti: profilo non corroborato = possibile omonimo e pivot a confidenza bassa; nel pivot da sito solo le piattaforme linkate ufficialmente sono corroborate. Audit bug: link social letti dagli href reali con host esatti e percorsi riservati esclusi (max.com non e' x.com, groups/login/share non sono profili), URL Maigret inclusi nei contatti con deduplica canonica, parser Sherlock senza righe di servizio, socialscan 'not available' non piu' invertito, alias Maigret validati, fallback HTTP con login-wall/soft-404 inconcludente, titoli generici/email di ruolo non diventano contatti, handle con trattino in cascata e generici da fonti deboli fermati, impersonificazione brand con handle ufficiale esatto non piu' alto rischio. Regressione tests/test_social_match_01830.py, solo sintetici.
+>
+> v0.18.29: Sanzioni/PEP/watchlist anti-omonimia: classificatore deterministico unico (categoria sanzioni/PEP/watchlist, nome esatto/specificita' token, riscontri identificativo/data/paese/tipo, conflitti, ambiguita' multi-voce, dedupe; score provider secondario, NaN/infinito scartato). Punti: sanzioni corroborata 30/probabile 15/possibile 8, watchlist 20/10/5, PEP contesto 0, omonimia debole/conflitto 0; identita' mai attribuita. OpenSanctions parsato con schema persona/societa', alias/topic/date/paesi/identificatori; CSL trade.gov con alias/ID/programmi/paesi e contesto paese/tipo/identificativo dagli scanner. Audit bug: finding OpenSanctions non vale piu' 25 punti per sola omonimia, nome provider OpenSanctions non classifica tutto come sanzioni, ICIJ generico e regolatore ESMA per sottostringa generica a 0 punti (dominio esatto resta forte), report salvati riclassificati offline. Dataset rischio locale: categoria pep e classificazione/punti per match. Regressione tests/test_watchlist_01829.py, solo sintetici.
+> v0.18.28: Metadati immagini/documenti sicuri: EXIF locale ora anche PNG (chunk eXIf con CRC verificato + testi tEXt/iTXt/zTXt limitati), WebP (chunk EXIF) e TIFF diretto oltre a JPEG; coordinate GPS validate (intervallo, minuti/secondi, riferimento emisfero, denominatore zero) e scartate con avviso se impossibili, altitudine con segno da GPSAltitudeRef, data/ora GPS combinata UTC, offset fuso EXIF applicato e assunzione UTC dichiarata (timezone_assumed_utc), date future segnalate. Valori metadato ripuliti ovunque (controlli/escape terminale/bidi rimossi, segreti redatti, lunghezza limitata): EXIF, PDF Info, proprieta' OOXML, link/nomi incorporati. PDF: decompressione stream limitata (anti zip-bomb), date validate con fuso (impossibili scartate), JavaScript/azioni rilevati anche con nomi escape esadecimali (/J#61vaScript). OOXML: link esterni da .rels parsate (qualsiasi schema, anche file://), campi DDE/INCLUDETEXT rilevati, autori revisioni/commenti e proprieta' custom, tetti parti. Forensics documento senza crash (immagine senza EXIF/PDF illeggibile = esito dichiarato), mismatch estensione/contenuto segnalato, hash in streaming e tetto 128 MB dichiarato. Formato immagini: dimensioni WebP VP8/VP8L/VP8X, validazioni JPEG/PNG/BMP, pixel NaN rifiutati. Nuovi codici DOC_EXTERNAL_FIELDS/DOC_FORMAT_MISMATCH/DOC_DATE_FUTURE con pesi documentati. Regressione tests/test_metadata_safe_01828.py, solo sintetici.
+> v0.18.27: Archivi web/snapshot/confronto nel tempo: primo/ultimo snapshot Wayback CDX o urlscan confrontati (similarita' testo, titolo, percorsi, host, identificatori e red flag aggiunti/rimossi, caveat dichiarati); Wayback HTTPS validato con sintesi versioni distinte e copertura parziale degraded (errore API mai assenza provata, INF_NO_WAYBACK solo copertura completa); snapshot futuri/altra homepage/status non-200 scartati. URL storici normalizzati senza fondere path case-sensitive, query sensibili redatte, fuori dominio/date future esclusi o dichiarati, osservazioni per fonte e troncamenti espliciti. Regressione tests/test_archive_compare_01827.py, solo sintetici.
+> v0.18.26: Sicurezza plugin/tool esterni: ambiente subprocess senza segreti della shell (chiavi/token/passphrase OSINTR_*) ne' variabili di iniezione codice; tool attivi mai eseguiti neppure per probe versione senza --authorized-active, binari solo da PATH assoluti, cwd temporanea, timeout finito con probe incluso e limiti rlimit, target privati/locali solo attivi autorizzati. Plugin: valori segreti redatti nel report, hook blocca anche kill/listdir fuori radici/chmod/link/symlink, limiti stderr/file temporanei, timeout totale serie, entrypoint rivalidato, enable solo se scoperto, finding plugin con cap verdetto 15 (interpretazione non verificata). Runner interno: output limitato 4 MB/stream, stdin chiuso. Regressione tests/test_plugin_external_security_01826.py, solo sintetici.
+> v0.18.25: backup/ripristino config+casi (`backup create|verify|restore`) — manifest/hash, snapshot SQLite coerente con segreti noti redatti, config pubblica in allowlist, chiavi solo cifrate con passphrase prompt/env (mai argomento/report), verifica anti-manomissione, restore validato con copie di sicurezza e preservazione chiavi se backup senza segreti. Audit: output/report caso redigono anche chiavi note non etichettate; wizard non sovrascrive config corrotta. Totale sottocomandi: 143.
+> v0.18.24: lingua report IT/EN coerente — modulo i18n unico, `case report --lang it|en`, grafo HTML con lang, etichette verdetto tradotte solo in presentazione (CLEAN/NEEDS CHECKING/SUSPICIOUS/HIGH RISK), dettagli sorgente invariati e dichiarati; testi finding completi IT/EN (aggiunti REGISTRY_PIVOT_*/SRC_WEB_SEARCH_EVIDENCE), liste parametri formattate.
+> v0.18.23: evidence bundle manifest v2 (integrity root_sha256/file_count/total_bytes, scritture atomiche, cartelle uniche); verifica offline rigorosa (traversal/duplicati/extra ricorsivi/symlink/dimensioni) con ancora esterna `--expected-manifest-sha256` — senza, autenticita' non provata.
+> v0.18.22: gestione casi con stato (aperto/in-corso/in-attesa/chiuso/archiviato), note utente e decisioni datate con motivo (`case note|decide|status`, filtro `case list --status`); confronto scansioni nel tempo con dedupe duplicati, andamento (delta/cambi verdetto/giorni) e avvertenze se modalita'/copertura differiscono (assenze non confrontabili).
+> v0.18.21: salute provider per host con cooldown Retry-After/quota dichiarata (attesa lunga = nessuna nuova chiamata), retry solo GET idempotenti/transitori, POST mai ritentata dal client; scanner dominio/DDG/registri/AI non martellano piu' su 429.

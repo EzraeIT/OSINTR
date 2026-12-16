@@ -48,6 +48,8 @@ import time
 import urllib.parse
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+
+from .social_match import handle_specificity
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 __all__ = [
@@ -291,7 +293,10 @@ def _normalize_platform(value: Any) -> str:
 
 
 def _platform_from_url(url: str) -> str:
-    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
     return _normalize_platform(host)
 
 
@@ -378,6 +383,14 @@ def _observation_from_entry(
         email = _valid_email(entry.get("email") or "")
         if forced_status:
             status = forced_status
+        elif entry.get("status") or entry.get("state") or entry.get("result"):
+            # Lo stato esplicito vince: likely_exists=False puo' voler
+            # dire inconcludente (login-wall/429), non assenza provata.
+            status = classify_identity_status(
+                entry.get("status") or entry.get("state") or entry.get("result"),
+                detail,
+                entry.get("status_code") or entry.get("http_status") or entry.get("code"),
+            )
         elif "likely_exists" in entry:
             status = STATUS_FOUND if entry.get("likely_exists") else STATUS_NOT_FOUND
             if entry.get("error"):
@@ -581,8 +594,10 @@ def _build_candidates(
     """Candidati pivot dai soli esiti ``found``, con provenienza unita.
 
     Lo stesso handle/email visto da piu' fonti indipendenti sale di
-    confidenza (combinazione ``1 - prod(1 - c)`` sulle coppie
-    fonte+piattaforma distinte, tetto 0.97). Il seed stesso non e' un
+    confidenza (combinazione ``1 - prod(1 - c)`` sulle piattaforme
+    distinte, tetto 0.97): due tool che leggono lo stesso profilo
+    sulla stessa piattaforma non sono corroborazioni indipendenti.
+    Il seed stesso non e' un
     pivot: e' una conferma, non un nuovo bersaglio.
     """
     seed_lower = seed.strip().lower().lstrip("@")
@@ -605,7 +620,7 @@ def _build_candidates(
             "_min_factor": 1.0,
         })
         entry["_min_factor"] = min(entry["_min_factor"], factor)
-        pair = (obs.source, obs.platform)
+        pair = obs.platform.strip().lower() or obs.source.strip().lower()
         entry["_confidences"][pair] = max(
             confidence, entry["_confidences"].get(pair, 0.0)
         )
@@ -655,9 +670,20 @@ def _build_candidates(
         for confidence in entry["_confidences"].values():
             combined *= 1.0 - confidence
         combined = min(0.97, 1.0 - combined)
+        specificity = (
+            handle_specificity(entry["value"])
+            if entry["kind"] == "username" else None
+        )
+        if specificity is not None:
+            # Molte piattaforme con lo stesso handle generico/corto
+            # sono collisioni attese, non corroborazioni indipendenti
+            # di identita': tetto legato alla distintivita' dell'handle.
+            cap = 0.50 + 0.45 * float(specificity["score"])
+            combined = min(combined, cap)
         if entry["_min_factor"] < 1.0:
-            # Una piattaforma non verificata dal controllo fantasma deve
-            # restare visibile anche se le altre saturano la confidenza.
+            # Dopo il tetto: una piattaforma non verificata dal
+            # controllo fantasma deve restare visibile anche se il
+            # tetto anti-omonimia era gia' il vincolo attivo.
             combined *= 1.0 - (1.0 - entry["_min_factor"]) * 0.5
         candidates.append({
             "kind": entry["kind"],
@@ -665,6 +691,12 @@ def _build_candidates(
             "confidence": round(combined, 3),
             "confidence_label": _confidence_label(combined),
             "independent_sources": len(entry["_confidences"]),
+            "specificity": specificity,
+            "match_status": (
+                "possibile_omonimia" if entry["kind"] == "username"
+                else "da_corroborare"
+            ),
+            "identity_assertion": False,
             "provenance": entry["provenance"],
             "reasons": entry["reasons"],
             "caution": (
@@ -782,7 +814,10 @@ DnsResolver = Callable[..., Any]
 def _normalize_domain(domain: Any) -> str:
     text = str(domain or "").strip().lower().rstrip(".")
     if "://" in text:
-        text = urllib.parse.urlsplit(text).hostname or ""
+        try:
+            text = urllib.parse.urlsplit(text).hostname or ""
+        except ValueError:
+            raise ValueError(f"Dominio non valido: {domain!r}") from None
     text = text.removeprefix("*.").split("/")[0].split(":")[0].rstrip(".")
     try:
         text = text.encode("idna").decode("ascii")
@@ -1552,9 +1587,12 @@ KEYLESS_PROVIDERS: tuple[_KeylessProvider, ...] = (
     _provider("pl_krs", "KRS (PL)", ("company",),
               ("company",), "osintr.sources.country_registries",
               "Registro pubblico polacco senza chiave.", priority=44),
+    _provider("ee_ariregister", "e-Business Register (EE)",
+              ("company",), ("company",), "osintr.sources.country_registries",
+              "Registro pubblico estone senza chiave (ricerca portale RIK).", priority=45),
     _provider("ch_zefix", "Zefix (CH)", ("company",),
               ("company",), "osintr.sources.country_registries",
-              "Registro pubblico svizzero senza chiave.", priority=46),
+              "Registro pubblico svizzero; dormiente senza credenziali gratuite UFRC.", priority=46),
     _provider("statistics", "Eurostat/INE (statistiche di contesto)", ("company", "place"),
               ("context",), "osintr.sources.statistics",
               "Solo contesto aggregato, nessun dato su singole persone.", priority=48),

@@ -19,11 +19,18 @@ from typing import Any, Callable, Mapping, Sequence
 
 from . import VERSION
 from .cli_new import NEW_COMMANDS
+from .cli_parser import ItalianArgumentParser, float_range, int_range
 from .app import Runtime, build_runtime
 from .config import Config
 from .domain.targets import Target, TargetType, acquire_targets, classify
 from .persistence.archive import load_cached_scan, load_last_n_scans, report_paths
 from .persistence.checkpoints import FileCheckpointStore
+from .persistence.pivot_checkpoint import (
+    clear_pivot_checkpoint,
+    execution_fingerprint,
+    load_pivot_checkpoint,
+    save_pivot_checkpoint,
+)
 from .persistence.json_store import (
     JsonStore,
     read_result,
@@ -65,7 +72,7 @@ def _ofac_reason(cache: Any) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = ItalianArgumentParser(
         prog="osintr",
         description="Tool OSINT per domini, email, numeri di telefono, username, CNPJ e Partite IVA.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -144,7 +151,7 @@ ESEMPI D'USO:
 
   Altre opzioni utili:
     osintr esempio.com --no-analyze             (salta la sintesi AI Gemini, più veloce)
-    osintr esempio.com --output ./report_QZX    (cartella di output personalizzata)
+    osintr esempio.com --output ./report_caso    (cartella di output personalizzata)
 """,
     )
     parser.add_argument(
@@ -170,13 +177,13 @@ ESEMPI D'USO:
     )
     parser.add_argument(
         "--max-depth",
-        type=int,
+        type=int_range(0, label="--max-depth"),
         default=1,
         help="profondità massima delle diramazioni con --follow-leads (default 1)",
     )
     parser.add_argument(
         "--max-leads",
-        type=int,
+        type=int_range(1, label="--max-leads"),
         default=3,
         help="numero massimo di diramazioni seguite per ogni target (default 3)",
     )
@@ -189,7 +196,7 @@ ESEMPI D'USO:
     parser.add_argument("--full", action="store_true", help="scansione completa (default): tutte le fonti, timeout lunghi, correttezza prima della velocita'")
     parser.add_argument(
         "--workers",
-        type=int,
+        type=int_range(1, 16, "--workers"),
         default=4,
         help="scansioni/provider indipendenti in parallelo (default 4, max 16; 1 = sequenziale, prudente su iPhone)",
     )
@@ -212,7 +219,13 @@ ESEMPI D'USO:
         "--verify-evidence",
         metavar="DIR",
         default=None,
-        help="verifica un bundle prove: ricalcola gli hash e segnala manomissioni/file mancanti, poi esce",
+        help="verifica offline un bundle prove (cartella o manifest.json): hash, dimensioni, extra, poi esce",
+    )
+    parser.add_argument(
+        "--expected-manifest-sha256",
+        metavar="HASH",
+        default=None,
+        help="con --verify-evidence: hash manifest conservato fuori dal bundle (ancora esterna)",
     )
     parser.add_argument(
         "--pivot",
@@ -224,25 +237,25 @@ ESEMPI D'USO:
     )
     parser.add_argument(
         "--depth",
-        type=int,
+        type=int_range(0, label="--depth"),
         default=2,
         help="con --pivot: profondità massima della cascata (default 2)",
     )
     parser.add_argument(
         "--max-targets",
-        type=int,
+        type=int_range(1, label="--max-targets"),
         default=25,
         help="con --pivot: numero massimo di target scansionati in totale (default 25)",
     )
     parser.add_argument(
         "--budget-seconds",
-        type=float,
+        type=float_range(0, exclusive_minimum=True, label="--budget-seconds"),
         default=3600.0,
         help="con --pivot: budget di tempo totale in secondi (default 3600; sottodomini scansionati completi)",
     )
     parser.add_argument(
         "--target-timeout",
-        type=float,
+        type=float_range(0, label="--target-timeout"),
         default=None,
         help="con --pivot: timeout target successivi in secondi (default 240); seed e sottodomini completi almeno 600, 0 = nessun timeout",
     )
@@ -253,7 +266,7 @@ ESEMPI D'USO:
     )
     parser.add_argument(
         "--min-shared",
-        type=int,
+        type=int_range(2, label="--min-shared"),
         default=2,
         help="con --correlate: numero minimo di target che devono condividere un identificatore per essere segnalati (default 2)",
     )
@@ -296,12 +309,12 @@ ESEMPI D'USO:
     parser.add_argument(
         "--ai-pivot",
         action="store_true",
-        help="con --pivot, opt-in: l'AI suggerisce ranking delle entita' e falsi positivi probabili. Solo suggerimento: la coda a regole non cambia",
+        help="con --pivot, opt-in: durante la cascata l'AI propone pertinenza/motivazioni citate dei target scoperti e riordina solo dentro fasce deterministiche (profondita'/forza/classe); inclusione, tetti, budget e verdetto restano a regole, fallback identico senza IA. A fine cascata anche ranking/falsi positivi suggeriti",
     )
     parser.add_argument(
         "--ai-advanced",
         action="store_true",
-        help="opt-in: IA avanzata strutturata (confronto fonti/contraddizioni, risoluzione entita'/omonimie, prossimi pivot motivati, controllo qualita' report, sintesi caso) con citazioni a target/fonte/finding validate. Catena Gemini -> Groq -> OpenRouter con fallback; sezione separata, non cambia punteggio ne' verdetto",
+        help="opt-in: IA avanzata strutturata (confronto fonti/contraddizioni, risoluzione entita'/omonimie, prossimi pivot motivati, controllo qualita' report, sintesi caso) con citazioni validate; con --pivot include la priorita' IA in cascata entro fasce a regole. Catena Gemini -> Groq -> OpenRouter con fallback; non cambia punteggio ne' verdetto",
     )
     parser.add_argument(
         "--version",
@@ -392,7 +405,7 @@ ESEMPI D'USO:
     )
     presetg.add_argument(
         "--external-timeout",
-        type=float,
+        type=float_range(0, exclusive_minimum=True, label="--external-timeout"),
         default=120.0,
         help="timeout per singolo tool esterno in secondi (default 120)",
     )
@@ -419,12 +432,19 @@ ESEMPI D'USO:
     htmlg.add_argument(
         "--export-format",
         action="append",
-        choices=["stix", "misp", "csv", "jsonl"],
+        choices=["stix", "misp", "csv", "json", "jsonl", "graphml"],
         default=None,
         metavar="FORMATO",
         help="export interoperabile aggiuntivo (ripetibile): stix (STIX 2.1), "
-        "misp, csv (entita'), jsonl (timeline/finding). Da file salvati: "
+        "misp, csv (entita'), json (modello grafo), jsonl "
+        "(timeline/finding), graphml (Gephi/yEd). Da file salvati: "
         "osintr export stix report.json",
+    )
+    htmlg.add_argument(
+        "--csv-section",
+        choices=["entities", "findings", "correlations"],
+        default="entities",
+        help="sezione per --export-format csv (default entities)",
     )
     htmlg.add_argument(
         "--tlp",
@@ -642,7 +662,12 @@ def attach_plugins(args: Any, target: Target, data: dict[str, Any]) -> dict[str,
         enabled = tuple(dict.fromkeys((*read_enable_list(), *names)))
         discovery = discover_plugins(getattr(args, "plugin_dir", None) or (), enabled=enabled)
         report = run_plugins(discovery.plugins, data, enabled=names, target_type=target.type, target=target.normalized, allow_network=bool(getattr(args,"allow_plugin_network",False)), allow_filesystem=bool(getattr(args,"allow_plugin_filesystem",False)))
-        section = {"results":[r.to_dict() for r in report.results],"errors":list(report.errors),"skipped":list(report.skipped),"discovery_errors":list(discovery.errors)}
+        found = {plugin.name for plugin in discovery.plugins}
+        unknown_errors = [
+            {"plugin": name, "error": f"plugin {name} non trovato (discovery senza esecuzione: controlla nome e --plugin-dir)"}
+            for name in names if name not in found
+        ]
+        section = {"results":[r.to_dict() for r in report.results],"errors":unknown_errors + list(report.errors),"skipped":list(report.skipped),"discovery_errors":list(discovery.errors)}
         data["plugins"] = section
         findings = data.setdefault("findings", [])
         if isinstance(findings, list):
@@ -1018,6 +1043,7 @@ def attach_ai_insights(
     reports: Mapping[str, Mapping[str, Any]] | None = None,
     correlations: Sequence[Mapping[str, Any]] = (),
     entities: Sequence[Mapping[str, Any]] = (),
+    print_section: bool = True,
 ) -> dict[str, Any] | None:
     """Sezioni AI opt-in (--ai-explain/--ai-entities/--ai-pivot/--ai-advanced).
 
@@ -1070,8 +1096,9 @@ def attach_ai_insights(
             block["model_used"] = section.get("model_used")
             break
     data["ai_insights"] = block
-    print("\n" + "=" * 60)
-    print(render_ai_section(block))
+    if print_section:
+        print("\n" + "=" * 60)
+        print(render_ai_section(block))
     return block
 
 
@@ -1145,9 +1172,11 @@ def write_graph_exports(
     if html_value:
         jobs.append(("html", html_value, ".html"))
     extensions = {"stix": ".stix.json", "misp": ".misp.json",
-                  "csv": ".csv", "jsonl": ".jsonl"}
-    for fmt in getattr(args, "export_format", None) or []:
-        jobs.append((fmt, "auto", extensions[fmt]))
+                  "csv": ".csv", "json": ".graph.json", "jsonl": ".jsonl",
+                  "graphml": ".graphml"}
+    for fmt in dict.fromkeys(getattr(args, "export_format", None) or []):
+        if fmt in extensions:
+            jobs.append((fmt, "auto", extensions[fmt]))
     for fmt, value, extension in jobs:
         path = resolve_export_path(value, stem, args.output, extension)
         try:
@@ -1156,7 +1185,8 @@ def write_graph_exports(
                 os.makedirs(parent, exist_ok=True)
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(
-                    render_export(model, fmt, tlp=getattr(args, "tlp", "TLP:AMBER"))
+                    render_export(model, fmt, tlp=getattr(args, "tlp", "TLP:AMBER"),
+                              csv_section=getattr(args, "csv_section", "entities"))
                 )
         except Exception as exc:
             print(f"[!] Export {fmt} non scritto in {path}.{_tech(exc)}")
@@ -1180,21 +1210,44 @@ def run_pivot(rt: Runtime, seeds: Sequence[str], args: Any) -> dict[str, Any]:
 
     from .use_cases.pivot import PivotConfig, PivotEngine, entity_key, render_pivot_tree
 
+    pivot_started = time.monotonic()
     rt.prior_reports_dir = args.output
     os.makedirs(args.output, exist_ok=True)
+    _budget_total = max(1.0, float(getattr(args, "budget_seconds", 3600.0)))
+    _ai_wanted = bool(
+        getattr(args, "ai_explain", False)
+        or getattr(args, "ai_entities", False)
+        or getattr(args, "ai_pivot", False)
+        or getattr(args, "ai_advanced", False)
+    )
+    # Budget totale: seed + target + ranking/sintesi IA. La riserva
+    # finalizzazione tiene da parte il tempo della sintesi IA finale;
+    # le scansioni si fermano prima della deadline totale.
+    _ai_reserve = (
+        min(60.0, max(10.0, _budget_total * 0.15))
+        if _ai_wanted and _budget_total > 60
+        else (min(15.0, _budget_total * 0.2) if _ai_wanted else 0.0)
+    )
     config = PivotConfig(
         depth=max(0, int(getattr(args, "depth", 2))),
         max_targets=max(1, int(getattr(args, "max_targets", 25))),
-        budget_seconds=max(1.0, float(getattr(args, "budget_seconds", 3600.0))),
+        budget_seconds=_budget_total,
         target_timeout=(240.0 if getattr(args, "target_timeout", None) is None else max(0.0, float(args.target_timeout))),
         seed_timeout=(600.0 if getattr(args, "target_timeout", None) is None else (0.0 if float(args.target_timeout) == 0 else max(600.0, float(args.target_timeout)))),
         subdomain_timeout=(600.0 if getattr(args, "target_timeout", None) is None else (0.0 if float(args.target_timeout) == 0 else max(600.0, float(args.target_timeout)))),
         workers=getattr(rt, "workers", 4),
+        ai_priority=bool(
+            getattr(args, "ai_pivot", False)
+            or getattr(args, "ai_advanced", False)
+        ),
+        finalization_reserve_seconds=_ai_reserve,
+        case_ref=(getattr(args, "case_ref", "") or "").strip(),
     )
     print(
         f"Pivot automatico: profondità {config.depth}, max {config.max_targets} "
-        f"target, budget {config.budget_seconds:.0f} s, timeout seed/sottodomini completi {config.seed_timeout:.0f}s / altri {config.target_timeout:.0f}s. Sintesi AI disattivata "
-        "in cascata (verdetto deterministico dai finding)."
+        f"target, budget totale {config.budget_seconds:.0f} s (seed+target+sintesi IA, riserva sintesi {config.finalization_reserve_seconds:.0f}s, seed max {min(config.seed_timeout or config.budget_seconds, config.budget_seconds * 0.4 if config.depth > 0 and config.max_targets > 1 else config.budget_seconds):.0f}s per lasciare tempo ai target), timeout sottodomini {config.subdomain_timeout:.0f}s / altri {config.target_timeout:.0f}s entro budget. "
+        + ("Priorita' IA consultiva attiva; " if config.ai_priority else "Sintesi AI disattivata in cascata; ")
+        + "verdetto deterministico dai finding."
     )
     reports: dict[str, dict[str, Any]] = {}
     entries: list[NetworkEntry] = []
@@ -1229,8 +1282,35 @@ def run_pivot(rt: Runtime, seeds: Sequence[str], args: Any) -> dict[str, Any]:
                 try: write_json_atomic(partial_path, dict(snapshot))
                 except Exception: pass
         local_rt.scan_partial = persist_partial
+        # Snapshot iniziale per ogni tipo (username incluso): se la
+        # scansione va in timeout senza sezioni completate resta un
+        # report parziale su disco, non il vuoto.
+        persist_partial({
+            "target": target.normalized,
+            "type": target.type,
+            "target_raw": target.raw,
+            "target_normalized": target.normalized,
+            "findings": [],
+            "errors": [],
+            "source_status": {},
+            "partial": True,
+            "scan_complete": False,
+            "partial_reason": "scansione in corso: snapshot iniziale",
+            "sections_completed": [],
+            "verdict": {
+                "verdict": "DA VERIFICARE", "score": 0,
+                "reasons": ["scansione in corso o interrotta: copertura insufficiente"],
+                "provisional": True,
+            },
+        })
         data = scan_one(local_rt, target, False, args=args)
         if not data.get("partial"):
+            # Scansione completa: il file parziale di un'interruzione
+            # precedente non deve restare a sembrare un risultato.
+            try:
+                os.unlink(partial_path)
+            except FileNotFoundError:
+                pass
             attach_evidence_bundle(local_rt, args, target, data)
         reports[target.normalized] = data
         return data
@@ -1241,20 +1321,65 @@ def run_pivot(rt: Runtime, seeds: Sequence[str], args: Any) -> dict[str, Any]:
     checkpoint_path = os.path.join(args.output, f"pivot_checkpoint_{safe_seed}.json")
     completed: dict[str, str] = {}
     resume_reports: dict[str, Mapping[str, Any]] = {}
-    if getattr(args, "resume", False) and os.path.isfile(checkpoint_path):
-        try:
-            saved = read_result(checkpoint_path)
-            for key, report_path in (saved.get("completed") or {}).items():
-                if os.path.isfile(str(report_path)):
-                    resume_reports[str(key)] = read_result(str(report_path))
-                    completed[str(key)] = str(report_path)
-            if resume_reports:
-                print(
-                    f"Resume pivot: {len(resume_reports)} target gia' completati "
-                    "ricaricati dal checkpoint, non riscansionati."
-                )
-        except Exception as exc:
-            print(f"[!] Checkpoint pivot non leggibile, riparto da zero.{_tech(exc)}")
+    # Impronta dell'esecuzione: seed e opzioni che cambiano coda o
+    # scansione. Un checkpoint di un'altra configurazione, troppo
+    # vecchio o con report incoerenti non viene riusato (motivo detto).
+    checkpoint_fingerprint = execution_fingerprint(
+        {
+            "seeds": [str(seed) for seed in seeds],
+            "depth": config.depth,
+            "max_targets": config.max_targets,
+            "budget_seconds": config.budget_seconds,
+            "target_timeout": config.target_timeout,
+            "seed_timeout": config.seed_timeout,
+            "ai_priority": config.ai_priority,
+            "ai_provider": getattr(args, "ai_provider", None),
+            # Opzioni che cambiano contenuto/completamento scansione:
+            # un report --fast o con plugin/tool esterni non e'
+            # riusabile in una cascata full (e viceversa).
+            "fast": bool(getattr(args, "fast", False))
+            and not bool(getattr(args, "full", False)),
+            "preset": getattr(args, "preset", None),
+            "plugins": getattr(args, "plugins", None),
+            "plugin_dir": list(getattr(args, "plugin_dir", None) or []),
+            "allow_plugin_network": bool(
+                getattr(args, "allow_plugin_network", False)
+            ),
+            "allow_plugin_filesystem": bool(
+                getattr(args, "allow_plugin_filesystem", False)
+            ),
+            "external_tools": getattr(args, "external_tools", None),
+            "external_preset": getattr(args, "external_preset", None),
+            "authorized_active": bool(
+                getattr(args, "authorized_active", False)
+            ),
+            "external_timeout": getattr(args, "external_timeout", None),
+            "no_cache": bool(getattr(args, "no_cache", False)),
+            "refresh": bool(getattr(args, "refresh", False)),
+            "evidence_bundle": bool(
+                getattr(args, "evidence_bundle", False)
+            ),
+            "case_ref": getattr(args, "case_ref", None),
+            "version": VERSION,
+        }
+    )
+    if getattr(args, "resume", False):
+        loaded, completed, checkpoint_notes = load_pivot_checkpoint(
+            checkpoint_path,
+            output_dir=args.output,
+            fingerprint=checkpoint_fingerprint,
+            key_for=entity_key,
+        )
+        resume_reports = dict(loaded)
+        for note in checkpoint_notes:
+            print(f"[!] {note}")
+        if resume_reports:
+            print(
+                f"Resume pivot: {len(resume_reports)} target gia' completati "
+                "ricaricati dal checkpoint validato, non riscansionati."
+            )
+        elif os.path.isfile(checkpoint_path) and not checkpoint_notes:
+            print("Checkpoint pivot senza target riutilizzabili: riparto da zero.")
 
     def on_node(node: Mapping[str, Any], data: Mapping[str, Any] | None) -> None:
         if data is None or node.get("status") not in {"ok", "partial"}:
@@ -1276,13 +1401,11 @@ def run_pivot(rt: Runtime, seeds: Sequence[str], args: Any) -> dict[str, Any]:
                 )
             )
         try:
-            write_json_atomic(
+            save_pivot_checkpoint(
                 checkpoint_path,
-                {
-                    "seeds": [str(s) for s in seeds],
-                    "completed": completed,
-                    "saved_at": datetime.now(timezone.utc).isoformat(),
-                },
+                seeds=[str(s) for s in seeds],
+                fingerprint=checkpoint_fingerprint,
+                completed=completed,
             )
         except Exception:
             pass  # il checkpoint non deve mai bloccare la cascata
@@ -1303,6 +1426,19 @@ def run_pivot(rt: Runtime, seeds: Sequence[str], args: Any) -> dict[str, Any]:
         )
         return {"report_json": json_path, "report_txt": txt_path}
 
+    ai_ranker = None
+    if config.ai_priority:
+        from .analysis.ai_cascade import build_ai_cascade_ranker
+
+        ai_sources = getattr(rt, "ai_sources", None)
+        ai_ranker = build_ai_cascade_ranker(
+            ai_sources() if callable(ai_sources) else None
+        )
+        print(
+            "Cascata assistita IA attiva: l'IA propone pertinenza citata "
+            "dei target scoperti; regole decidono inclusione/tetti/"
+            "verdetto, fallback a regole se IA assente o in errore."
+        )
     engine = PivotEngine(
         scanner=scanner,
         config=config,
@@ -1310,18 +1446,79 @@ def run_pivot(rt: Runtime, seeds: Sequence[str], args: Any) -> dict[str, Any]:
         progress=lambda message: print(message, flush=True),
         resume_reports=resume_reports,
         on_node=on_node,
+        ai_ranker=ai_ranker,
     )
     result = engine.run(list(seeds))
     cache_stats = rt.cache_stats() if hasattr(rt, "cache_stats") else None
     if cache_stats:
         result["cache"] = cache_stats
-    ai_block = attach_ai_insights(
-        rt,
-        args,
-        result,
-        reports=reports,
-        correlations=result.get("correlations", []),
-        entities=result.get("entities_discovered", []),
+    health = rt.provider_health() if hasattr(rt, "provider_health") else {}
+    if health:
+        result["provider_health"] = health
+    # Sintesi IA dentro il budget totale: thread con deadline dura,
+    # copia separata cosi' un completamento tardivo non muta il
+    # risultato gia' chiuso. Oltre deadline: errore dichiarato.
+    ai_block = None
+    if _ai_wanted:
+        import threading as _threading
+
+        _ai_copy = dict(result)
+        _ai_box: dict[str, Any] = {}
+
+        def _run_ai() -> None:
+            try:
+                _ai_box["block"] = attach_ai_insights(
+                    rt, args, _ai_copy,
+                    reports=reports,
+                    correlations=result.get("correlations", []),
+                    entities=result.get("entities_discovered", []),
+                    print_section=False,
+                )
+            except BaseException as exc:  # noqa: BLE001
+                _ai_box["error"] = exc
+
+        _ai_thread = _threading.Thread(
+            target=_run_ai, daemon=True, name="osintr-ai-final"
+        )
+        _ai_thread.start()
+        _ai_remaining = pivot_started + _budget_total - time.monotonic()
+        _ai_thread.join(max(0.0, _ai_remaining))
+        if _ai_thread.is_alive():
+            _kind = (
+                "advanced" if getattr(args, "ai_advanced", False)
+                else "explain" if getattr(args, "ai_explain", False)
+                else "entities" if getattr(args, "ai_entities", False)
+                else "pivot_suggestion"
+            )
+            ai_block = {_kind: {
+                "kind": _kind,
+                "status": "error",
+                "error": (
+                    f"sintesi IA oltre il budget totale di "
+                    f"{_budget_total:.0f}s: interrotta, dati a regole validi"
+                ),
+            }}
+            result["ai_insights"] = ai_block
+            print(
+                f"[!] Sintesi IA oltre il budget totale "
+                f"({_budget_total:.0f}s): continuo senza."
+            )
+        elif "error" in _ai_box:
+            ai_block = {"advanced": {
+                "kind": "advanced", "status": "error",
+                "error": f"sintesi IA fallita ({type(_ai_box['error']).__name__}): dati a regole validi",
+            }}
+            result["ai_insights"] = ai_block
+        else:
+            ai_block = _ai_box.get("block")
+            if ai_block:
+                result["ai_insights"] = ai_block
+                from .analysis.ai_insights import render_ai_section
+
+                print("\n" + "=" * 60)
+                print(render_ai_section(ai_block))
+    result["elapsed_total_seconds"] = round(
+        time.monotonic() - pivot_started, 1
     )
     if ai_block and entries:
         # Sezione AI anche nel PDF di rete (scheda del primo target).
@@ -1330,6 +1527,28 @@ def run_pivot(rt: Runtime, seeds: Sequence[str], args: Any) -> dict[str, Any]:
     safe = re.sub(r"[^a-zA-Z0-9._+-]", "_", str(seeds[0])) if seeds else "pivot"
     pivot_path = os.path.join(args.output, f"pivot_{safe}_{stamp}.json")
     write_json_atomic(pivot_path, result)
+    # Checkpoint cancellato solo a cascata davvero completa. Con
+    # nodi parziali/in errore o target saltati per budget/tetto resta
+    # (scade comunque in 7 giorni): --resume riusa i completati e
+    # riprova il resto invece di rifare tutto.
+    _stats = result.get("stats") or {}
+    _unscanned = [
+        item for item in result.get("skipped") or []
+        if any(
+            marker in str(item.get("skip_reason") or "")
+            for marker in ("budget", "tetto per tipo")
+        )
+    ]
+    if (
+        _stats.get("scanned_partial") or _stats.get("scanned_error")
+        or _unscanned
+    ):
+        print(
+            "[!] Cascata incompleta: checkpoint conservato, "
+            "rilancia con --resume per riusare i target completati."
+        )
+    else:
+        clear_pivot_checkpoint(checkpoint_path)
     print("\n" + "=" * 60)
     print("ALBERO PIVOT")
     print("=" * 60)
@@ -1813,6 +2032,10 @@ def _main_inner(argv: Sequence[str] | None = None, runtime: Runtime | None = Non
         return main_new(argv_list if argv_list is not None else sys.argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv_list)
+    if getattr(args, "fast", False) and getattr(args, "full", False):
+        parser.error("scegli solo uno tra --fast e --full")
+    if getattr(args, "no_cache", False) and getattr(args, "refresh", False):
+        parser.error("scegli solo uno tra --no-cache e --refresh")
     global _VERBOSE
     _VERBOSE = bool(getattr(args, "verbose", False))
     # Preset indagine: trasparente, flag espliciti vincono sempre.
@@ -1833,6 +2056,7 @@ def _main_inner(argv: Sequence[str] | None = None, runtime: Runtime | None = Non
             "--ai-advanced": "ai_advanced",
             "--watch-check": "watch_check",
             "--export-format": "export_format",
+            "--csv-section": "csv_section",
             "--workers": "workers",
             "--no-analyze": "no_analyze",
             "--external-tools": "external_tools",
@@ -1892,12 +2116,17 @@ def _main_inner(argv: Sequence[str] | None = None, runtime: Runtime | None = Non
     if getattr(args, "verify_evidence", None):
         from .analysis.evidence import verify_evidence_bundle
 
-        result = verify_evidence_bundle(args.verify_evidence)
+        result = verify_evidence_bundle(
+            args.verify_evidence,
+            expected_manifest_sha256=getattr(args, "expected_manifest_sha256", None),
+        )
         if result["ok"]:
             print(
                 f"Bundle prove INTEGRO: {result['checked']} file verificati, "
                 f"hash conformi al manifest ({result['bundle_dir']})"
             )
+            for warning in result.get("warnings") or []:
+                print(f"  ! {warning}")
             return 0
         print(f"Bundle prove NON integro ({result['bundle_dir']}):")
         for problem in result["problems"]:
@@ -1905,6 +2134,7 @@ def _main_inner(argv: Sequence[str] | None = None, runtime: Runtime | None = Non
         return 1
 
     if getattr(args, "doctor", False):
+        print("Controllo ambiente in corso (rete inclusa, qualche secondo)...", flush=True)
         return run_doctor(get_runtime(), args)
 
     if args.check_keys:
@@ -2059,6 +2289,12 @@ def main(argv: Sequence[str] | None = None, runtime: Runtime | None = None) -> i
     except KeyboardInterrupt:
         print("\nInterrotto dall'utente.")
         return 130
+    except BrokenPipeError:
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        return 0
     except SystemExit:
         raise
     except Exception:

@@ -455,6 +455,7 @@ S["it"].update(
         "geo_resolved": "Risolto come",
         "geo_country": "Paese rilevato",
         "geo_precision": "Precisione",
+        "geo_match": "Stato confronto",
         "geo_precise": "a livello di edificio/via",
         "geo_vague": "generica (area/città, non l'edificio specifico)",
         "geo_note": "Fonte: Nominatim (OpenStreetMap). Verifica di plausibilità su un indirizzo già dichiarato "
@@ -487,6 +488,7 @@ S["en"] = {
     "geo_resolved": "Resolved as",
     "geo_country": "Detected country",
     "geo_precision": "Precision",
+    "geo_match": "Match status",
     "geo_precise": "building/street level",
     "geo_vague": "generic (area/city, not the specific building)",
     "geo_note": "Source: Nominatim (OpenStreetMap). A plausibility check on an address already declared publicly "
@@ -1466,6 +1468,7 @@ def render(
                     P((geo.get("country_code") or "n/d").upper(), "cell"),
                 ],
                 [P(T["geo_precision"], "cellb"), P(prec, "cell")],
+                [P(T["geo_match"], "cellb"), P(str(geo.get("match_status") or "n/d"), "cell")],
             ]
             story.append(table(grows, [55 * mm, 115 * mm]))
             story.append(Spacer(1, 2))

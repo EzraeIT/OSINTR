@@ -9,15 +9,18 @@ never need the public Internet.
 from __future__ import annotations
 from osintr.analysis.html_text import html_to_text
 
+import copy
 import ipaddress
-import json
 import re
 import socket
 import ssl
 import threading
 import time
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Sequence, cast
+from typing import Any, Callable, Iterator, Mapping, Sequence, cast
 
 from ..analysis.redflags import analyze_content_red_flags
 from ..analysis.content import (
@@ -37,6 +40,7 @@ from ..ports.http import HttpClient
 from ..ports.processes import ProcessRunner
 from ._common import (
     SourceResult,
+    degraded_result,
     error_result,
     get_response,
     http_failure,
@@ -87,7 +91,7 @@ from .virustotal import VirusTotalConfig, VirusTotalSource
 
 
 DEFAULT_HEADERS = {"User-Agent": "osintr/1.0", "Accept": "*/*"}
-DNS_RECORD_TYPES = ("A", "AAAA", "MX", "TXT", "NS", "CNAME", "SOA")
+DNS_RECORD_TYPES = ("A", "AAAA", "MX", "TXT", "NS", "CNAME", "SOA", "CAA")
 DnsResolver = Callable[[str, str, float], Sequence[str]]
 TlsProbe = Callable[[str, float], Mapping[str, Any]]
 ZoneTransferProbe = Callable[[str, str, float], Sequence[str]]
@@ -211,11 +215,26 @@ def _default_dns_resolver(
 
     records = dns_records(domain, record_type, timeout)
     if records is None:
-        if record_type != "A":
+        if record_type == "A":
+            return _public_answers_or_doh(
+                domain, record_type, (socket.gethostbyname(domain),)
+            )
+        # Senza dnspython un record MX/TXT/CAA vuoto sarebbe una falsa
+        # assenza: fallback DoH gratuito, errore onesto se irraggiungibile.
+        if _doh_circuit_open():
+            raise OSError("dnspython assente e fallback DoH temporaneamente non raggiungibile")
+        try:
+            from .doh import resolve_doh
+            result = resolve_doh(domain, record_type, http=_doh_client())
+        except Exception as exc:
+            _note_doh_outcome(None, exc=True)
+            raise OSError(f"dnspython assente e fallback DoH fallito: {exc}") from exc
+        _note_doh_outcome(result)
+        if result.addresses:
+            return tuple(result.addresses)
+        if result.no_record:
             return ()
-        return _public_answers_or_doh(
-            domain, record_type, (socket.gethostbyname(domain),)
-        )
+        raise OSError(result.error or "fallback DoH non riuscito")
     return _public_answers_or_doh(domain, record_type, tuple(records))
 
 
@@ -449,21 +468,44 @@ class InfrastructureSources:
     _slow_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
     )
+    _key_locks: dict[str, list[Any]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.process_runner is None:
             self.process_runner = SubprocessRunner()
 
+    @contextmanager
+    def _singleflight(self, key: str) -> Iterator[None]:
+        """Una sola esecuzione per chiave; chiavi diverse in parallelo."""
+        with self._slow_lock:
+            entry = self._key_locks.get(key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._key_locks[key] = entry
+            entry[1] += 1
+            lock = entry[0]
+        try:
+            with lock:
+                yield
+        finally:
+            with self._slow_lock:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    self._key_locks.pop(key, None)
+
     def _hackertarget_source(self) -> HackerTargetSource:
-        if (
-            self._hackertarget is None
-            or self._hackertarget_http_id != id(self.http)
-        ):
-            self._hackertarget = HackerTargetSource(
-                self.http, HackerTargetConfig()
-            )
-            self._hackertarget_http_id = id(self.http)
-        return self._hackertarget
+        with self._slow_lock:
+            if (
+                self._hackertarget is None
+                or self._hackertarget_http_id != id(self.http)
+            ):
+                self._hackertarget = HackerTargetSource(
+                    self.http, HackerTargetConfig()
+                )
+                self._hackertarget_http_id = id(self.http)
+            return self._hackertarget
 
     def whois(self, domain: str) -> SourceResult[dict[str, Any]]:
         source_id = "whois"
@@ -652,66 +694,220 @@ class InfrastructureSources:
             return error_result(source_id, str(exc))
 
     def wayback(self, domain: str) -> SourceResult[dict[str, Any]]:
+        """Ultimo snapshot + sintesi CDX homepage, copertura dichiarata.
+
+        Errore di una sola API = degraded con dati parziali, mai
+        "nessuno snapshot". Assenza solo se entrambe rispondono e non
+        trovano catture homepage utilizzabili.
+        """
         source_id = "wayback"
         result: dict[str, Any] = {
             "latest_snapshot": {},
             "sample_history": [],
             "has_any_snapshot": False,
+            "coverage": "unknown",
+            "archive_history": {},
         }
         errors: list[str] = []
+        available_ok = False
+        cdx_ok = False
         available = get_response(
             self.http,
-            "http://archive.org/wayback/available",
+            "https://archive.org/wayback/available",
             headers=_headers(self.config),
             params={"url": domain},
         )
         if 200 <= response_status(available) < 300:
-            if response_text(available).strip():
-                try:
-                    payload = parse_json(available)
-                    result["latest_snapshot"] = payload.get(
-                        "archived_snapshots", {}
-                    ).get("closest", {})
-                except (AttributeError, TypeError, ValueError) as exc:
-                    errors.append(f"available: {exc}")
+            try:
+                payload = parse_json(available) if response_text(available).strip() else {}
+                closest = (
+                    payload.get("archived_snapshots", {}).get("closest", {})
+                    if isinstance(payload, Mapping)
+                    else {}
+                )
+                if not isinstance(closest, Mapping):
+                    raise ValueError("closest non oggetto")
+                available_ok = True
+                if closest.get("available") in (True, "true", "True", 1):
+                    snapshot_url = str(closest.get("url") or "")
+                    parsed = urllib.parse.urlsplit(snapshot_url)
+                    match = re.search(r"/web/(\d{14})(?:id_)?/(https?://.+)$", snapshot_url)
+                    timestamp = str(closest.get("timestamp") or "")[:14]
+                    original = match.group(2) if match else ""
+                    original_host = (
+                        urllib.parse.urlsplit(original).hostname or ""
+                    ).lower().rstrip(".")
+                    valid = (
+                        parsed.hostname in {"web.archive.org", "wayback.archive-it.org"}
+                        and match is not None
+                        and timestamp == match.group(1)
+                        and original_host in {domain, f"www.{domain}"}
+                        and urllib.parse.urlsplit(original).path in {"", "/"}
+                        and str(closest.get("status") or "200") == "200"
+                    )
+                    if valid:
+                        try:
+                            at = datetime.strptime(timestamp, "%Y%m%d%H%M%S").replace(
+                                tzinfo=timezone.utc
+                            )
+                        except ValueError:
+                            valid = False
+                        else:
+                            if at > datetime.now(timezone.utc) + timedelta(days=1):
+                                valid = False
+                    if valid:
+                        result["latest_snapshot"] = {
+                            "available": True,
+                            "url": snapshot_url,
+                            "timestamp": timestamp,
+                            "status": "200",
+                            "original_url": urllib.parse.urlunsplit(
+                                (
+                                    urllib.parse.urlsplit(original).scheme,
+                                    original_host,
+                                    "/",
+                                    "",
+                                    "",
+                                )
+                            ),
+                        }
+                    else:
+                        errors.append("available: snapshot non valido per la homepage")
+            except (AttributeError, TypeError, ValueError) as exc:
+                errors.append(f"available: {exc}")
+                result["_available_api_error"] = str(exc)
         else:
-            errors.append(f"available: {response_status(available)}")
+            message = f"available: HTTP {response_status(available)}"
+            errors.append(message)
+            result["_available_api_error"] = message
 
         cdx = get_response(
             self.http,
-            "http://web.archive.org/cdx/search/cdx",
+            "https://web.archive.org/cdx/search/cdx",
             headers=_headers(self.config),
             params={
-                "url": domain,
+                "url": f"{domain}/",
                 "output": "json",
-                "limit": 10,
-                "collapse": "timestamp:6",
+                "fl": "timestamp,original,statuscode,mimetype,digest",
+                "filter": ["statuscode:200", "mimetype:text/html"],
+                "collapse": "digest",
+                "limit": 1000,
             },
         )
-        if 200 <= response_status(cdx) < 300 and response_text(cdx).strip():
+        captures: list[dict[str, Any]] = []
+        if 200 <= response_status(cdx) < 300:
             try:
-                payload = parse_json(cdx)
+                payload = parse_json(cdx) if response_text(cdx).strip() else []
+                if not isinstance(payload, list):
+                    raise ValueError("CDX non lista")
                 rows = (
                     payload[1:]
-                    if isinstance(payload, list) and len(payload) > 1
-                    else []
+                    if payload and isinstance(payload[0], list)
+                    and payload[0] and payload[0][0] == "timestamp"
+                    else payload
                 )
-                result["sample_history"] = [
-                    row[1] for row in rows if isinstance(row, list) and len(row) > 1
-                ]
+                for row in rows:
+                    if not isinstance(row, list) or len(row) < 5:
+                        continue
+                    stamp, original, status, mime, digest = (
+                        str(value or "") for value in row[:5]
+                    )
+                    parsed_original = urllib.parse.urlsplit(original)
+                    host = (parsed_original.hostname or "").lower().rstrip(".")
+                    if host not in {domain, f"www.{domain}"}:
+                        continue
+                    if parsed_original.path not in {"", "/"} or status != "200":
+                        continue
+                    if mime and not mime.lower().startswith("text/html"):
+                        continue
+                    try:
+                        at = datetime.strptime(stamp[:14], "%Y%m%d%H%M%S").replace(
+                            tzinfo=timezone.utc
+                        )
+                    except ValueError:
+                        continue
+                    if at > datetime.now(timezone.utc) + timedelta(days=1):
+                        continue
+                    captures.append(
+                        {
+                            "timestamp": stamp[:14],
+                            "captured_at": at.isoformat(),
+                            "original_url": f"https://{host}/",
+                            "status": status,
+                            "mime": mime,
+                            "digest": digest,
+                            "snapshot_url": (
+                                f"https://web.archive.org/web/{stamp[:14]}/"
+                                f"https://{host}/"
+                            ),
+                        }
+                    )
+                captures.sort(key=lambda item: item["timestamp"])
+                unique: list[dict[str, Any]] = []
+                seen: set[tuple[str, str]] = set()
+                for capture in captures:
+                    key = (capture["timestamp"], capture["digest"])
+                    if key not in seen:
+                        seen.add(key)
+                        unique.append(capture)
+                captures = unique
+                cdx_ok = True
             except (IndexError, TypeError, ValueError) as exc:
                 errors.append(f"cdx: {exc}")
-        elif response_status(cdx) != 200:
-            errors.append(f"cdx: {response_status(cdx)}")
-        result["has_any_snapshot"] = bool(result["latest_snapshot"]) or bool(
-            result["sample_history"]
+                result["_cdx_api_error"] = str(exc)
+        else:
+            message = f"cdx: HTTP {response_status(cdx)}"
+            errors.append(message)
+            result["_cdx_api_error"] = message
+
+        if captures:
+            result["sample_history"] = [c["timestamp"] for c in captures[:10]]
+            result["first_snapshot"] = captures[0]["captured_at"]
+            result["last_snapshot"] = captures[-1]["captured_at"]
+            result["archive_history"] = {
+                "captures_sampled": len(captures),
+                "sample_truncated": len(captures) >= 1000,
+                "first_capture_at": captures[0]["captured_at"],
+                "last_capture_at": captures[-1]["captured_at"],
+                "distinct_digests": len(
+                    {c["digest"] for c in captures if c["digest"]}
+                ),
+                "captures": captures[:50],
+                "captures_truncated": len(captures) > 50,
+                "note": (
+                    "Campione CDX homepage 200/text-html con collapse per "
+                    "digest: versioni distinte campionate, non totale "
+                    "assoluto delle catture."
+                ),
+            }
+            if not result["latest_snapshot"]:
+                last = captures[-1]
+                result["latest_snapshot"] = {
+                    "available": True,
+                    "url": last["snapshot_url"],
+                    "timestamp": last["timestamp"],
+                    "status": "200",
+                    "original_url": last["original_url"],
+                }
+        result["has_any_snapshot"] = bool(result["latest_snapshot"]) or bool(captures)
+        result["coverage"] = (
+            "complete" if available_ok and cdx_ok
+            else "partial" if available_ok or cdx_ok
+            else "unavailable"
         )
-        if not result["has_any_snapshot"] and not errors:
+        if not result["has_any_snapshot"] and result["coverage"] == "complete":
             result["_note"] = (
-                "nessuno snapshot storico trovato per questo dominio - probabilmente mai indicizzato da Archive.org"
+                "nessuno snapshot homepage 200/text-html trovato: "
+                "probabilmente mai archiviata da Archive.org"
             )
         if errors:
             result["_errors"] = errors
+            if result["coverage"] == "partial":
+                return degraded_result(
+                    source_id,
+                    "Wayback copertura parziale: " + "; ".join(errors),
+                    data=result,
+                )
             return error_result(source_id, "; ".join(errors), data=result)
         return ok_result(source_id, result)
 
@@ -878,6 +1074,11 @@ class InfrastructureSources:
             return error_result(source_id, str(exc))
 
     def tls(self, domain: str) -> SourceResult[dict[str, Any]]:
+        key = "tls:" + (domain or "").strip().lower()
+        with self._singleflight(key):
+            return self._tls_impl(domain)
+
+    def _tls_impl(self, domain: str) -> SourceResult[dict[str, Any]]:
         """Certificato TLS: retry prudente e errori specifici in italiano.
 
         Un solo retry (timeout ridotto) solo su timeout; il probe di
@@ -896,7 +1097,7 @@ class InfrastructureSources:
         with self._slow_lock:
             cached = self._tls_cache.get(domain)
         if cached is not None:
-            data = dict(cached.data) if isinstance(cached.data, dict) else cached.data
+            data = copy.deepcopy(cached.data) if isinstance(cached.data, dict) else cached.data
             if isinstance(data, dict):
                 data["_riuso"] = (
                     "esito TLS riusato dalla stessa scansione: nessuna "
@@ -923,6 +1124,8 @@ class InfrastructureSources:
                 )
                 with self._slow_lock:
                     self._tls_cache[domain] = result
+                    while len(self._tls_cache) > 256:
+                        self._tls_cache.pop(next(iter(self._tls_cache)), None)
                 return result
             except Exception as exc:  # probe iniettabile: mai traceback
                 last_exc = exc
@@ -987,6 +1190,8 @@ class InfrastructureSources:
         )
         with self._slow_lock:
             self._tls_cache[domain] = result
+            while len(self._tls_cache) > 256:
+                self._tls_cache.pop(next(iter(self._tls_cache)), None)
         return result
 
     def nvd_by_cpe(
@@ -1186,6 +1391,14 @@ class InfrastructureSources:
                 "additional_ips_analysis": analysis,
             },
         )
+
+    def email_auth(self, domain: str) -> SourceResult[dict[str, Any]]:
+        """Postura SPF/DMARC/MTA-STS/TLS-RPT/CAA/BIMI da DNS pubblico."""
+        from .email_auth import email_auth_posture
+        data = email_auth_posture(domain, self.dns_resolver, self.config.dns_timeout)
+        if data["coverage_errors"] and not data["mx"] and not data["spf"]["present"] and not data["dmarc"]["present"]:
+            return error_result("email_auth", "; ".join(data["coverage_errors"][:3]), data=data)
+        return ok_result("email_auth", data)
 
     def censys(self, ip: str | None) -> SourceResult[dict[str, Any]]:
         source_id = "censys"
@@ -1439,6 +1652,10 @@ class InfrastructureSources:
         return StatisticsSource(self.http, StatisticsConfig()).eurostat(geo)
 
     def greynoise(self, ip: str | None) -> SourceResult[dict[str, Any]]:
+        with self._singleflight("greynoise:" + str(ip or "")):
+            return self._greynoise_impl(ip)
+
+    def _greynoise_impl(self, ip: str | None) -> SourceResult[dict[str, Any]]:
         """GreyNoise Community: 429/no-key specifici, sezione mai persa.
 
         Senza chiave l'endpoint anonimo consente 10 ricerche/giorno;
@@ -1456,7 +1673,7 @@ class InfrastructureSources:
         with self._slow_lock:
             cached = self._greynoise_cache.get(ip)
         if cached is not None:
-            data = dict(cached.data) if isinstance(cached.data, dict) else cached.data
+            data = copy.deepcopy(cached.data) if isinstance(cached.data, dict) else cached.data
             if isinstance(data, dict):
                 data["_riuso"] = (
                     "esito GreyNoise riusato dalla stessa scansione: "
@@ -1536,6 +1753,10 @@ class InfrastructureSources:
             out = error_result("greynoise", message, data=data)
         with self._slow_lock:
             self._greynoise_cache[ip] = out
+            while len(self._greynoise_cache) > 256:
+                self._greynoise_cache.pop(
+                    next(iter(self._greynoise_cache)), None
+                )
         return out
 
     def favicon(self, domain: str) -> SourceResult[dict[str, Any]]:
@@ -1751,7 +1972,7 @@ class InfrastructureSources:
                         # in ``all_headers``, dove la chiave unica ne collassa
                         # diversi) e il testo visibile: senza di essi il finding
                         # WEB_COOKIES e i finding di sito non sono ricostruibili
-                        # offline (caso banca-esempio: i cookie Wix visti dal vivo non
+                        # offline (caso qzxbank: i cookie Wix visti dal vivo non
                         # erano nel JSON e il finding cadeva in rigenerazione).
                         "cookies": cookies,
                         "_visible_text": _visible_text(text),

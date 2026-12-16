@@ -83,6 +83,7 @@ _ENV_DATASET = "OSINTR_RISK_DATASET"
 ENTITY_TYPES = ("persona", "organizzazione", "nave", "aeromobile", "altro")
 CATEGORIES = (
     "sanzioni",
+    "pep",
     "frode",
     "avviso_regolatore",
     "riciclaggio",
@@ -783,6 +784,8 @@ class RiskMatch:
     conflicts: tuple[str, ...] = ()
     homonymy_warning: bool = True
     explanation_it: str = ""
+    classification: str = "possible"
+    points: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -793,6 +796,9 @@ class RiskMatch:
             "conflitti": list(self.conflicts),
             "avviso_omonimia": self.homonymy_warning,
             "spiegazione": self.explanation_it,
+            "classificazione": self.classification,
+            "punti": self.points,
+            "identita_attribuita": False,
         }
 
 
@@ -1137,6 +1143,32 @@ class RiskDataset:
                     "alias uguale dopo normalizzazione: omonimia possibile"
                 ),
             }
+            from .watchlist import assess_watchlist_candidate
+
+            assessment = assess_watchlist_candidate(
+                query,
+                {
+                    "name": entry.name,
+                    "aliases": list(entry.aliases),
+                    "category": entry.category,
+                    "type": entry.entity_type,
+                    "countries": list(entry.countries),
+                    "date_of_birth": entry.date_of_birth,
+                    "identifiers": [
+                        {"type": item.type, "value": item.value,
+                         "country": item.country}
+                        for item in entry.identifiers
+                    ],
+                },
+                country=wanted_country or None,
+                entity_type=wanted_type or None,
+                date_of_birth=wanted_dob or None,
+                identifiers=[
+                    {"type": item.type, "value": item.value,
+                     "country": item.country}
+                    for item in wanted_identifiers
+                ],
+            )
             matches.append(
                 RiskMatch(
                     entry=entry,
@@ -1147,6 +1179,8 @@ class RiskDataset:
                     homonymy_warning=match_type != "identifier_exact"
                     or bool(conflicts),
                     explanation_it=explanations[match_type],
+                    classification=assessment["classification"],
+                    points=assessment["points"],
                 )
             )
 
@@ -1440,9 +1474,14 @@ def parse_csv(text: str | bytes) -> RiskDataset:
         except UnicodeDecodeError:
             raise RiskDatasetError("dataset CSV non e' UTF-8 valido") from None
     reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames:
+    try:
+        fieldnames = reader.fieldnames
+        rows = list(reader)
+    except csv.Error as exc:
+        raise RiskDatasetError(f"dataset CSV non leggibile: {exc}") from None
+    if not fieldnames:
         raise RiskDatasetError("dataset CSV vuoto: intestazione mancante")
-    headers = [name.strip().lower() for name in reader.fieldnames if name]
+    headers = [name.strip().lower() for name in fieldnames if name]
     canonical = [_FIELD_ALIASES.get(name, name) for name in headers]
     unknown = [name for name in canonical if name not in _ENTRY_FIELDS]
     if unknown:
@@ -1465,13 +1504,13 @@ def parse_csv(text: str | bytes) -> RiskDataset:
             f"{', '.join(sorted(missing))}"
         )
     raw_entries: list[tuple[int, dict[str, Any]]] = []
-    for row_number, row in enumerate(reader, start=2):
+    for row_number, row in enumerate(rows, start=2):
         if row is None or all(
             value is None or not str(value).strip() for value in row.values()
         ):
             continue
         item: dict[str, Any] = {}
-        for original, canon in zip(reader.fieldnames, canonical):
+        for original, canon in zip(fieldnames, canonical):
             value = row.get(original)
             item[canon] = value.strip() if isinstance(value, str) else value
         raw_entries.append((row_number, item))
@@ -1735,13 +1774,7 @@ def _check_download_url(url: str) -> str:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
-    if address is not None and (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_reserved
-        or address.is_multicast
-    ):
+    if address is not None and not address.is_global:
         raise RiskDatasetError(
             "aggiornamento da IP privato/riservato rifiutato: "
             "usa update_from_file"
@@ -1770,10 +1803,9 @@ def update_from_url(
     prima del parsing, contenuto validato per intero prima di toccare
     il dataset esistente. L'hash effettivo torna nel risultato.
 
-    Limite onesto: il controllo anti-SSRF copre host letterali; la
-    risoluzione DNS di un hostname pubblico non viene pinnata, quindi
-    l'URL va scelto dall'utente da una fonte fidata (idealmente con
-    ``expected_sha256``).
+    Il download usa il client HTTP pinnato del progetto: DNS validato
+    pubblico e connessione a quell'IP a ogni redirect HTTPS. Resta
+    consigliato ``expected_sha256`` per l'integrita' del contenuto.
     """
     checked_url = _check_download_url(url)
     if expected_sha256 is not None and not _SHA256_RE.match(
@@ -1797,11 +1829,15 @@ def update_from_url(
         method="GET",
     )
     open_url = opener
-    if open_url is None:
-        built = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
-        open_url = built.open
     try:
-        with open_url(request, timeout=timeout) as response:
+        if open_url is None:
+            from ..sources.http_client import download_https_pinned
+            raw = download_https_pinned(checked_url, timeout=timeout, max_bytes=max_bytes, headers={"User-Agent": "osintr-risk-dataset/1", "Accept": "application/json, text/csv"})
+            response = None
+        else:
+            response = open_url(request, timeout=timeout)
+        if response is not None:
+          with response:
             final_url = getattr(response, "geturl", lambda: checked_url)()
             if urllib.parse.urlparse(final_url).scheme != "https":
                 raise RiskDatasetError(

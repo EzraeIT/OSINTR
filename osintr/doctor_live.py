@@ -57,13 +57,15 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import json
+import math
+import tempfile
 import html
 import os
 import re
 import threading
 import time
 import urllib.parse
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
@@ -711,6 +713,9 @@ class HealthCache:
                 (self._now() if now is None else now) + ttl_seconds,
                 replace(health, cached=False),
             )
+            while len(self._entries) > 256:
+                oldest = min(self._entries, key=lambda k: self._entries[k][0])
+                self._entries.pop(oldest, None)
             self._save_locked()
 
     def clear(self) -> None:
@@ -735,7 +740,12 @@ class HealthCache:
                 health = SourceHealth.from_dict(value.get("health") or {})
             except (TypeError, ValueError):
                 continue
-            if expires_at > now and health.state in ALL_STATES:
+            if (
+                math.isfinite(expires_at)
+                and expires_at > now
+                and health.state in ALL_STATES
+                and len(self._entries) < 256
+            ):
                 self._entries[str(key)] = (expires_at, health)
 
     def _save_locked(self) -> None:
@@ -747,16 +757,30 @@ class HealthCache:
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-            tmp.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=1),
-                encoding="utf-8",
+            # Temp unico: due processi doctor non si sovrascrivono lo
+            # stesso .tmp a meta' scrittura.
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=self.path.name + ".", suffix=".tmp",
+                dir=str(self.path.parent),
             )
+            tmp = Path(tmp_name)
             try:
-                os.chmod(tmp, 0o600)
-            except OSError:
-                pass
-            os.replace(tmp, self.path)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps(payload, ensure_ascii=False, indent=1)
+                    )
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+                os.replace(tmp, self.path)
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
         except OSError:
             # La cache e' un'ottimizzazione: un errore di scrittura non
             # deve far fallire il doctor.
@@ -894,15 +918,10 @@ def _is_challenge(text_lower: str) -> bool:
     return any(marker in text_lower for marker in _CHALLENGE_MARKERS)
 
 def _retry_after(headers: Mapping[str, str] | None) -> int | None:
-    for name, value in (headers or {}).items():
-        if str(name).lower() != "retry-after":
-            continue
-        try:
-            seconds = int(float(str(value).strip()))
-        except ValueError:
-            return None
-        return max(0, min(seconds, 86400))
-    return None
+    from .sources.provider_health import parse_retry_after
+
+    seconds = parse_retry_after(headers)
+    return None if seconds is None else int(seconds + 0.999)
 
 
 def _health(
