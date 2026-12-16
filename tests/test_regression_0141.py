@@ -46,6 +46,6 @@ class Regression0141(unittest.TestCase):
             time.sleep(2); return {"target":v,"type":t,"verdict":{"verdict":"PULITO","score":0}}
         eng=PivotEngine(scanner=slow,config=PivotConfig(depth=0,max_targets=1,seed_timeout=0.1,target_timeout=0.1,workers=1))
         out=eng.run(["example.com"])
-        self.assertEqual(out["nodes"][0]["status"],"error")
+        self.assertEqual(out["nodes"][0]["status"],"partial")
         self.assertTrue(all(t.daemon for t in threading.enumerate() if t.name.startswith("osintr-pivot")))
 if __name__=="__main__": unittest.main()

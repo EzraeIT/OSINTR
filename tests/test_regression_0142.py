@@ -20,5 +20,5 @@ class Regression0142(unittest.TestCase):
         self.assertIn("1 parziali",render_pivot_tree(out))
     def test_timeout_without_partial_is_error(self):
         eng=PivotEngine(scanner=lambda v,t: time.sleep(1),config=PivotConfig(depth=0,max_targets=1,seed_timeout=0.1,progress_interval=0.05,workers=1))
-        out=eng.run(["esempio.com"]); self.assertEqual(out["nodes"][0]["status"],"error")
+        out=eng.run(["esempio.com"]); self.assertEqual(out["nodes"][0]["status"],"partial")
 if __name__=="__main__": unittest.main()

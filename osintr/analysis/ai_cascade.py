@@ -22,7 +22,6 @@ import json
 import math
 import re
 import threading
-import time
 from typing import Any, Callable, Mapping, Sequence
 
 from .ai_insights import _call_validated, parse_ai_json

@@ -206,6 +206,7 @@ class FakeInfra:
         return ok_result("hunter", {})
 
 
+# hermetic_infrastructure_kwargs: FakeInfra sostituisce infrastruttura reale
 class DnsQuickCloseTests(unittest.TestCase):
     def test_unresolved_dns_quick_close_skips_live_sources(self):
         scanner = DomainScanner(
