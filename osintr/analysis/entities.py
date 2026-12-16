@@ -53,7 +53,7 @@ def find_company_mentions(text: str) -> dict:
 
 
 def parse_vat(vat: Optional[str], country: Optional[str]) -> tuple[str, str]:
-    """'PT500000000' -> ('PT','123456789'); '500000000' + country 'PT' -> ('PT','500000000')."""
+    """'PT123456789' -> ('PT','123456789'); '123456789' + country 'PT' -> ('PT','123456789')."""
     if not vat:
         return "", ""
     v = re.sub(r"[\s.-]", "", vat).upper()
@@ -154,54 +154,27 @@ def incorporation_findings(
 def assess_declared_address(
     geo: Optional[dict], address_text: str, expected_country: Optional[str], basis: str
 ) -> list[Finding]:
-    """Confronta l'esito della geocodifica con il paese atteso (es. il paese della partita IVA/CNPJ dichiarati).
-    Le euristiche qui sono indicative: un indirizzo vago o non trovato non e' prova di frode, solo un segnale
-    da verificare a mano (es. domiciliazione presso uno studio, sede in co-working, errore di trascrizione)."""
+    """Confronta geocodifica e paese atteso senza attribuire l'indirizzo.
+
+    Candidati ambigui o componenti in conflitto sono inconcludenti: non
+    diventano prova di paese sbagliato scegliendo il primo risultato OSM.
+    """
     fs: list[Finding] = []
-    exp = (expected_country or "").upper()
+    exp = (expected_country or "").strip().upper()
     if geo is None:
         if address_text and len(address_text.strip()) >= 4:
-            fs.append(
-                Finding(
-                    "GEO_ADDRESS_NOT_FOUND",
-                    "medium",
-                    "low",
-                    "fact",
-                    "entity",
-                    basis,
-                    {"address": address_text.strip()},
-                )
-            )
+            fs.append(Finding("GEO_ADDRESS_NOT_FOUND", "medium", "low", "fact", "entity", basis, {"address": address_text.strip(), "identity_assertion": False}))
         return fs
-    if exp and geo["country_code"] and geo["country_code"] != exp:
-        fs.append(
-            Finding(
-                "GEO_COUNTRY_MISMATCH",
-                "medium",
-                "medium",
-                "fact",
-                "entity",
-                basis,
-                {
-                    "address": address_text.strip(),
-                    "expected": exp,
-                    "found": geo["country_code"].upper(),
-                },
-            )
-        )
-    if not geo["precise"]:
-        fs.append(
-            Finding(
-                "GEO_ADDRESS_VAGUE",
-                "low",
-                "medium",
-                "interpretation",
-                "entity",
-                basis,
-                {
-                    "address": address_text.strip(),
-                    "resolved": geo["display_name"] or "n/d",
-                },
-            )
-        )
+    status = str(geo.get("match_status") or "plausible")
+    country = str(geo.get("country_code") or "").strip().upper()
+    alternatives = geo.get("alternatives") if isinstance(geo.get("alternatives"), list) else []
+    candidate_countries = {country} | {
+        str(item.get("country_code") or "").strip().upper()
+        for item in alternatives if isinstance(item, dict)
+    }
+    candidate_countries.discard("")
+    if exp and country and country != exp and status in {"corroborated", "plausible"} and exp not in candidate_countries:
+        fs.append(Finding("GEO_COUNTRY_MISMATCH", "medium", "medium", "fact", "entity", basis, {"address": address_text.strip(), "expected": exp, "found": country, "match_status": status, "identity_assertion": False}))
+    if not geo.get("precise") or status in {"ambiguous", "inconclusive"}:
+        fs.append(Finding("GEO_ADDRESS_VAGUE", "low", "medium", "interpretation", "entity", basis, {"address": address_text.strip(), "resolved": geo.get("display_name") or "n/d", "match_status": status, "precision": geo.get("precision"), "candidate_count": geo.get("candidate_count"), "conflicting_components": geo.get("conflicting_components") or [], "identity_assertion": False}))
     return fs

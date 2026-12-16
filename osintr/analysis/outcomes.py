@@ -36,7 +36,8 @@ def classify_source_outcome(status: str, detail: Any = None) -> dict[str, Any]:
 def source_outcomes(report: Mapping[str, Any], statuses: Mapping[str,str]) -> dict[str, dict[str,Any]]:
     raw=report.get("source_status") if isinstance(report,Mapping) else None
     errors={}
-    for item in (report.get("errors") or []) if isinstance(report,Mapping) else []:
+    raw_errors=report.get("errors") if isinstance(report,Mapping) else None
+    for item in raw_errors if isinstance(raw_errors,(list,tuple)) else []:
         if isinstance(item,Mapping) and item.get("source"):
             errors[str(item["source"])]=item.get("message") or item.get("error") or ""
     out={}

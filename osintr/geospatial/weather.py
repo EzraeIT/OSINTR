@@ -20,7 +20,6 @@ fondo al file.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Mapping

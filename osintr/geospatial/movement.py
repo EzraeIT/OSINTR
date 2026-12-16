@@ -132,11 +132,15 @@ class PositionRecord:
         object.__setattr__(self, "latitude", coord.latitude)
         object.__setattr__(self, "longitude", coord.longitude)
         if self.accuracy_m is not None:
+            if isinstance(self.accuracy_m, bool) or not isinstance(self.accuracy_m, (int, float)):
+                raise ValueError("accuracy_m non valida")
             value = float(self.accuracy_m)
             if math.isnan(value) or math.isinf(value) or value < 0:
                 raise ValueError("accuracy_m non valida")
             object.__setattr__(self, "accuracy_m", value)
         if self.reliability is not None:
+            if isinstance(self.reliability, bool) or not isinstance(self.reliability, (int, float)):
+                raise ValueError("reliability deve essere tra 0 e 1")
             value = float(self.reliability)
             if math.isnan(value) or math.isinf(value) or not 0.0 <= value <= 1.0:
                 raise ValueError("reliability deve essere tra 0 e 1")
@@ -170,6 +174,8 @@ class PositionRecord:
     def from_dict(cls, data: dict[str, object]) -> "PositionRecord":
         if not isinstance(data, dict):
             raise ValueError("il record deve essere un dict")
+        if "timestamp" not in data or "latitude" not in data or "longitude" not in data:
+            raise ValueError("record incompleto: servono timestamp/latitude/longitude")
         raw_ts = data["timestamp"]
         if isinstance(raw_ts, datetime):
             ts = raw_ts
@@ -182,11 +188,11 @@ class PositionRecord:
         raw_rel = data.get("reliability", data.get("affidabilita", data.get("affidabilità")))
         return cls(
             timestamp=ts,
-            latitude=float(data["latitude"]),  # type: ignore[arg-type]
-            longitude=float(data["longitude"]),  # type: ignore[arg-type]
-            accuracy_m=float(data["accuracy_m"]) if data.get("accuracy_m") is not None else None,
+            latitude=data["latitude"],  # type: ignore[arg-type]
+            longitude=data["longitude"],  # type: ignore[arg-type]
+            accuracy_m=data.get("accuracy_m"),  # type: ignore[arg-type]
             source=str(data.get("source") or ""),
-            reliability=float(raw_rel) if raw_rel is not None else None,
+            reliability=raw_rel,  # type: ignore[arg-type]
         )
 
 
@@ -348,6 +354,9 @@ def reconstruct_movement(
         raise ValueError("serve almeno un record di posizione")
     if any(not isinstance(r, PositionRecord) for r in records):
         raise ValueError("tutti i record devono essere PositionRecord")
+    for label, value in (("stop_radius_m", stop_radius_m), ("stop_min_minutes", stop_min_minutes), ("gap_min_minutes", gap_min_minutes), ("max_speed_kmh", max_speed_kmh)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{label} deve essere un numero finito")
     if stop_radius_m < 0 or stop_min_minutes < 0 or gap_min_minutes < 0:
         raise ValueError("soglie di sosta/gap non negative")
     if max_speed_kmh <= 0:
@@ -414,6 +423,9 @@ def reconstruct_movement(
             )
         speed: float | None = None
         anomalous = False
+        if duration_s == 0 and distance * 1000 > (prev.accuracy_m or 0) + (cur.accuracy_m or 0):
+            anomalous = True
+            warnings.append("Record con stesso timestamp ma coordinate distanti oltre l'accuratezza dichiarata: anomalia dati, velocita' non calcolabile.")
         if duration_s > 0:
             speed = distance / (duration_s / 3600.0)
             anomalous = speed > max_speed_kmh
@@ -502,7 +514,10 @@ def _make_stop(
     if duration_min < stop_min_minutes:
         return None
     lat = sum(r.latitude for r in group) / len(group)
-    lon = sum(r.longitude for r in group) / len(group)
+    # Media circolare: 179 e -179 sono vicini, non centro a longitudine 0.
+    sin_mean = sum(math.sin(math.radians(r.longitude)) for r in group) / len(group)
+    cos_mean = sum(math.cos(math.radians(r.longitude)) for r in group) / len(group)
+    lon = math.degrees(math.atan2(sin_mean, cos_mean))
     return Stop(
         start=group[0].timestamp,
         end=group[-1].timestamp,

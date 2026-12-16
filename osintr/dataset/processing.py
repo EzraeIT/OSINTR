@@ -10,12 +10,10 @@ from __future__ import annotations
 import csv
 import io
 import json
-import math
 import statistics
-import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from xml.sax.saxutils import escape as xml_escape
 
 __all__ = [

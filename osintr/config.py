@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, TextIO
 
@@ -170,15 +171,21 @@ class Config:
     def path(self) -> str:
         return os.path.join(self.directory, "config.json")
 
-    def load(self) -> dict[str, Any]:
+    def load(self, *, strict: bool = False) -> dict[str, Any]:
         if not os.path.exists(self.path):
             return {}
         try:
             with open(self.path, encoding="utf-8") as handle:
                 value = json.load(handle)
         except (OSError, ValueError):
+            if strict:
+                raise
             return {}
-        return value if isinstance(value, dict) else {}
+        if not isinstance(value, dict):
+            if strict:
+                raise ValueError("config.json non contiene un oggetto JSON")
+            return {}
+        return value
 
     def save(self, values: Mapping[str, Any]) -> None:
         # Chiavi locali: directory 0700 e file creato gia' 0600 (mai
@@ -188,11 +195,15 @@ class Config:
             os.chmod(self.directory, 0o700)
         except OSError:
             pass
-        tmp = self.path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        if os.path.islink(self.path):
+            raise OSError("rifiuto scrittura config su symlink")
+        fd, tmp = tempfile.mkstemp(prefix=".config.", dir=self.directory)
         try:
+            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(dict(values), handle, indent=2)
+                json.dump(dict(values), handle, indent=2, allow_nan=False)
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(tmp, self.path)
         except BaseException:
             try:
@@ -295,7 +306,15 @@ class Config:
             "te la chiede: viene cancellata solo se lo digiti esplicitamente, "
             "mai da sola.\n"
         )
-        config = self.load()
+        try:
+            config = self.load(strict=True)
+        except (OSError, ValueError):
+            say(
+                "\n[!] config.json esistente ma illeggibile/non valido: "
+                "wizard interrotto, nessuna chiave sovrascritta. "
+                "Correggi o sposta il file e riprova."
+            )
+            return {}
         current_country = config.get("REPORTER_COUNTRY")
         say(
             "\nIl tuo paese, per le autorita' competenti nel rapporto PDF"

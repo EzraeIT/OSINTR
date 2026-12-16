@@ -8,6 +8,7 @@ byte/pixel forniti dal chiamante: nessun I/O di rete, nessun filesystem.
 from __future__ import annotations
 
 import hashlib
+import math
 import struct
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
@@ -45,10 +46,20 @@ def image_sha256(data: bytes) -> str:
 
 
 def _pixel_gray(pixel: Any) -> int:
+    if isinstance(pixel, bool):
+        raise ValueError("ogni pixel deve essere un numero o una tupla RGB")
     if isinstance(pixel, (int, float)):
+        if not math.isfinite(float(pixel)):
+            raise ValueError("ogni pixel deve essere un numero finito")
         return max(0, min(255, int(pixel)))
     if isinstance(pixel, (tuple, list)) and len(pixel) >= 3:
-        r, g, b = (max(0, min(255, int(v))) for v in pixel[:3])
+        values = []
+        for v in pixel[:3]:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                    or not math.isfinite(float(v)):
+                raise ValueError("ogni pixel deve essere un numero finito o una tupla RGB")
+            values.append(max(0, min(255, int(v))))
+        r, g, b = values
         return int(0.299 * r + 0.587 * g + 0.114 * b)
     raise ValueError("ogni pixel deve essere un numero o una tupla RGB")
 
@@ -140,7 +151,11 @@ def analyze_image_format(header: bytes) -> dict[str, Any]:
     result: dict[str, Any] = {"format": "unknown", "width": None, "height": None}
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
         width, height = struct.unpack(">II", data[16:24])
-        result.update(format="PNG", width=width, height=height)
+        result.update(
+            format="PNG",
+            width=width or None,
+            height=height or None,
+        )
     elif data[:2] == b"\xff\xd8":
         result["format"] = "JPEG"
         i = 2
@@ -149,23 +164,45 @@ def analyze_image_format(header: bytes) -> dict[str, Any]:
                 i += 1
                 continue
             marker = data[i + 1]
+            if marker == 0x00 or marker == 0xFF:
+                i += 1  # byte stuffed / padding: non e' un marcatore
+                continue
             if marker in (0xC0, 0xC1, 0xC2):
                 height, width = struct.unpack(">HH", data[i + 5:i + 9])
-                result.update(width=width, height=height)
+                result.update(width=width or None, height=height or None)
                 break
-            if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            if marker in (0x01, 0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
                 i += 2
                 continue
+            if marker == 0xDA:
+                break  # inizio dati compressi: nessun SOF trovato
             length = struct.unpack(">H", data[i + 2:i + 4])[0]
+            if length < 2:
+                break
             i += 2 + length
     elif data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
         width, height = struct.unpack("<HH", data[6:10])
         result.update(format="GIF", width=width, height=height)
     elif data[:2] == b"BM" and len(data) >= 26:
-        width, height = struct.unpack("<iI", data[18:26])[0], struct.unpack("<I", data[22:26])[0]
-        result.update(format="BMP", width=abs(int(width)), height=int(height))
+        width, height = struct.unpack("<ii", data[18:26])
+        # Altezza negativa = righe top-down, dimensione resta positiva.
+        result.update(format="BMP", width=abs(width) or None,
+                      height=abs(height) or None)
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         result["format"] = "WEBP"
+        chunk = data[12:16]
+        if chunk == b"VP8X" and len(data) >= 30:
+            width = int.from_bytes(data[24:27], "little") + 1
+            height = int.from_bytes(data[27:30], "little") + 1
+            result.update(width=width, height=height)
+        elif chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+            bits = int.from_bytes(data[21:25], "little")
+            result.update(width=(bits & 0x3FFF) + 1,
+                          height=((bits >> 14) & 0x3FFF) + 1)
+        elif chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+            width = struct.unpack("<H", data[26:28])[0] & 0x3FFF
+            height = struct.unpack("<H", data[28:30])[0] & 0x3FFF
+            result.update(width=width or None, height=height or None)
     return result
 
 

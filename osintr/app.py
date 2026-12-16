@@ -6,6 +6,7 @@ the CLI and tests ask ``build_runtime`` for them (or inject doubles).
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -65,6 +66,9 @@ class Runtime:
     scan_progress: Callable[[str], None] | None = None
     scan_partial: Callable[[Any], None] | None = None
     _cache_applied: bool = field(default=False, repr=False)
+    _cache_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
 
     def apply_cache(self) -> None:
         """Avvolge il client HTTP con la cache SQLite (una sola volta).
@@ -73,15 +77,16 @@ class Runtime:
         Con --no-cache resta il client diretto.
         """
 
-        if self._cache_applied or self.cache_mode == "off":
-            return
-        from .sources.cache import CachedHttpClient, HttpCache
+        with self._cache_lock:
+            if self._cache_applied or self.cache_mode == "off":
+                return
+            from .sources.cache import CachedHttpClient, HttpCache
 
-        if not isinstance(self.http, CachedHttpClient):
-            self.http = CachedHttpClient(
-                inner=self.http, cache=HttpCache(), mode=self.cache_mode
-            )
-        self._cache_applied = True
+            if not isinstance(self.http, CachedHttpClient):
+                self.http = CachedHttpClient(
+                    inner=self.http, cache=HttpCache(), mode=self.cache_mode
+                )
+            self._cache_applied = True
 
     def cache_stats(self) -> dict[str, Any] | None:
         from .sources.cache import CachedHttpClient
@@ -92,6 +97,18 @@ class Runtime:
             stats["modalita"] = self.http.mode
             return stats
         return None
+
+    def provider_health(self) -> dict[str, Any]:
+        """Salute provider per host (cooldown/quota), senza segreti."""
+        http = getattr(self.http, "inner", self.http)
+        snapshot = getattr(http, "provider_health", None)
+        if not callable(snapshot):
+            return {}
+        try:
+            data = snapshot()
+        except Exception:
+            return {}
+        return data if isinstance(data, dict) else {}
 
     def api_key(self, name: str) -> str | None:
         return self.config.api_key(name)

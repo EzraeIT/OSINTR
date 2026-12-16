@@ -18,6 +18,8 @@ import hashlib
 import json
 from typing import Any, Mapping
 
+from .company_people import company_snapshot_from_report
+
 
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
@@ -98,6 +100,7 @@ def snapshot_state(report: Mapping[str, Any]) -> dict[str, Any]:
             or fingerprint.get("analytics_ids")
         ),
         "regulator_warnings": warnings,
+        "company_snapshot": company_snapshot_from_report(report),
     }
 
 
@@ -139,6 +142,45 @@ def diff_states(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any
     ):
         if old.get(key) != new.get(key) and (old.get(key) or new.get(key)):
             add(severity, key, f"{label}: {old.get(key)} -> {new.get(key)}")
+    old_company = _mapping(old.get("company_snapshot"))
+    new_company = _mapping(new.get("company_snapshot"))
+    if bool(old_company) != bool(new_company):
+        add(
+            "bassa", "company_snapshot",
+            "baseline societaria assente in uno snapshot: confronto "
+            "soci/amministratori non disponibile, nessuna cessazione dedotta",
+        )
+    elif old_company and new_company:
+        old_people = set(_strings(old_company.get("people_signatures")))
+        new_people = set(_strings(new_company.get("people_signatures")))
+        for signature in sorted(new_people - old_people):
+            add(
+                "media", "company_people",
+                f"nuova voce socio/amministratore nel registro: {signature}",
+            )
+        for signature in sorted(old_people - new_people):
+            add(
+                "media", "company_people",
+                "voce socio/amministratore non piu' presente nella scheda "
+                f"confrontata: {signature} (cessazione non provata: "
+                "verificare copertura/fonte)",
+            )
+        old_companies = {
+            json.dumps(item, sort_keys=True, default=str)
+            for item in old_company.get("companies") or []
+            if isinstance(item, Mapping)
+        }
+        new_companies = {
+            json.dumps(item, sort_keys=True, default=str)
+            for item in new_company.get("companies") or []
+            if isinstance(item, Mapping)
+        }
+        if old_companies != new_companies and (old_companies or new_companies):
+            add(
+                "media", "company_registry",
+                "scheda societaria cambiata (nome/stato/indirizzo/"
+                "capitale/attivita'): verificare registro ufficiale",
+            )
     order = {"alta": 0, "media": 1, "bassa": 2}
     changes.sort(key=lambda c: order.get(c["severity"], 3))
     return {

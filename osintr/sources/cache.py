@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -39,12 +40,19 @@ SENSITIVE_PARAMS = frozenset(
         "key", "api_key", "apikey", "api-key", "token", "access_token",
         "auth", "authorization", "password", "passwd", "secret",
         "session", "sessionid", "cookie", "signature", "sig",
-        "x-api-key", "client_secret", "private_key",
+        "x-api-key", "client_secret", "private_key", "code",
+        "x-amz-signature", "x-amz-credential", "x-amz-security-token",
+        "awsaccesskeyid", "googleaccessid", "expires", "policy",
+        "x-goog-signature", "x-goog-credential", "oauth_token",
+        "refresh_token", "id_token", "jwt", "bearer",
     }
 )
-SENSITIVE_HEADERS = frozenset(
-    {"set-cookie", "cookie", "authorization", "x-api-key", "api-key"}
-)
+SENSITIVE_HEADERS = frozenset({
+    "set-cookie", "cookie", "authorization", "proxy-authorization",
+    "x-api-key", "api-key", "apikey", "x-goog-api-key", "x-key",
+    "x-auth-token", "auth-token", "access-token", "x-access-token",
+    "x-session-token", "x-amz-security-token",
+})
 
 # TTL in secondi per host/fonte. Storico e registri cambiano piano;
 # il default resta prudente per non servire dati vecchi come freschi.
@@ -64,6 +72,7 @@ TTL_BY_HOST: dict[str, int] = {
 }
 DEFAULT_TTL = 3600
 MAX_BODY_BYTES = 2_000_000
+MAX_CACHE_ENTRIES = 5_000
 
 
 def default_cache_path() -> Path:
@@ -78,19 +87,56 @@ def ttl_for_url(url: str) -> int:
 def _has_sensitive_params(url: str) -> bool:
     query = urllib.parse.urlsplit(url).query
     names = {name.lower() for name, _ in urllib.parse.parse_qsl(query)}
-    return bool(names & SENSITIVE_PARAMS)
+    return bool(names & SENSITIVE_PARAMS) or any(
+        marker in name for name in names
+        for marker in ("token", "secret", "password", "signature", "credential")
+    )
 
 
 def _normalized_url(url: str) -> str:
     parts = urllib.parse.urlsplit(url)
     query = urllib.parse.urlencode(sorted(urllib.parse.parse_qsl(parts.query)))
+    host = (parts.hostname or "").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    scheme = parts.scheme.lower()
+    if (scheme, port) in {("http", 80), ("https", 443)}:
+        port = None
+    # Mai userinfo nella chiave/URL persistito: puo' contenere credenziali.
+    netloc = host + (f":{port}" if port else "")
     return urllib.parse.urlunsplit(
-        (parts.scheme.lower(), parts.netloc.lower(), parts.path, query, "")
+        (scheme, netloc, parts.path, query, "")
     )
 
 
-def cache_key(method: str, url: str) -> str:
-    raw = f"{method.upper()}\n{_normalized_url(url)}".encode("utf-8")
+def _has_userinfo(url: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return True
+    return parts.username is not None or parts.password is not None
+
+
+def cache_key(
+    method: str,
+    url: str,
+    variant_headers: Mapping[str, str] | None = None,
+) -> str:
+    # Le risposte possono variare per Accept/Language/User-Agent ecc.:
+    # gli header di richiesta non sensibili fanno parte della variante,
+    # altrimenti un thread potrebbe ricevere la risposta di un altro.
+    variants = "\n".join(
+        f"{str(k).strip().lower()}:{str(v).strip()}"
+        for k, v in sorted(
+            (variant_headers or {}).items(), key=lambda item: str(item[0]).lower()
+        )
+        if str(k).strip().lower() not in SENSITIVE_HEADERS
+    )
+    raw = f"{method.upper()}\n{_normalized_url(url)}\n{variants}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -108,15 +154,23 @@ class CacheStats:
     stores: int = 0
     skipped_sensitive: int = 0
     errors: int = 0
+    _lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+
+    def increment(self, name: str) -> None:
+        with self._lock:
+            setattr(self, name, int(getattr(self, name)) + 1)
 
     def to_dict(self) -> dict[str, int]:
-        return {
-            "hit": self.hits,
-            "miss": self.misses,
-            "salvate": self.stores,
-            "saltate_sensibili": self.skipped_sensitive,
-            "errori_cache": self.errors,
-        }
+        with self._lock:
+            return {
+                "hit": self.hits,
+                "miss": self.misses,
+                "salvate": self.stores,
+                "saltate_sensibili": self.skipped_sensitive,
+                "errori_cache": self.errors,
+            }
 
 
 class HttpCache:
@@ -125,126 +179,229 @@ class HttpCache:
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path else default_cache_path()
         self.stats = CacheStats()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
+        self._closed = False
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+            if str(self.path) != ":memory:":
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(
+                str(self.path), check_same_thread=False, timeout=5.0
+            )
+            # busy_timeout: un secondo processo osintr non deve far
+            # fallire subito letture/scritture con "database is locked".
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS http_cache ("
                 "key TEXT PRIMARY KEY, url_host TEXT, status INTEGER, "
                 "final_url TEXT, headers TEXT, body BLOB, "
                 "stored_at REAL, ttl INTEGER)"
             )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_http_cache_stored "
+                "ON http_cache(stored_at)"
+            )
             self._conn.commit()
-            try:
-                os.chmod(self.path, 0o600)
-            except OSError:
-                pass
+            if str(self.path) != ":memory:":
+                for suffix in ("", "-wal", "-shm"):
+                    try:
+                        os.chmod(str(self.path) + suffix, 0o600)
+                    except OSError:
+                        pass
         except (OSError, sqlite3.Error):
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except sqlite3.Error:
+                    pass
             self._conn = None
-            self.stats.errors += 1
+            self.stats.increment("errors")
 
     @property
     def available(self) -> bool:
         return self._conn is not None
 
     def get(
-        self, method: str, url: str, *, allow_stale: bool = False
+        self,
+        method: str,
+        url: str,
+        *,
+        allow_stale: bool = False,
+        variant_headers: Mapping[str, str] | None = None,
     ) -> HttpResponse | None:
-        if self._conn is None or method.upper() != "GET":
+        if method.upper() != "GET":
             return None
-        if _has_sensitive_params(url):
-            self.stats.skipped_sensitive += 1
+        if _has_sensitive_params(url) or _has_userinfo(url):
+            self.stats.increment("skipped_sensitive")
             return None
-        key = cache_key(method, url)
-        try:
-            with self._lock:
+        key = cache_key(method, url, variant_headers)
+        with self._lock:
+            if self._conn is None or self._closed:
+                return None
+            try:
                 row = self._conn.execute(
                     "SELECT status, final_url, headers, body, stored_at, ttl "
                     "FROM http_cache WHERE key = ?",
                     (key,),
                 ).fetchone()
-        except sqlite3.Error:
-            self.stats.errors += 1
-            return None
-        if row is None:
-            self.stats.misses += 1
-            return None
-        status, final_url, headers_json, body, stored_at, ttl = row
-        age = time.time() - float(stored_at)
-        stale = age > float(ttl)
-        if stale and not allow_stale:
-            self.stats.misses += 1
-            return None
-        self.stats.hits += 1
-        try:
-            headers = json.loads(headers_json or "{}")
-        except ValueError:
-            headers = {}
-        out_headers = {str(k): str(v) for k, v in headers.items()}
-        if stale:
-            out_headers["x-osintr-cache-stale"] = "1"
-            out_headers["x-osintr-cache-age-seconds"] = str(int(age))
-        return HttpResponse(
-            url=str(final_url or url),
-            status=int(status),
-            headers=out_headers,
-            body=bytes(body or b""),
-            set_cookies=[],
-            error="",
-        )
+            except sqlite3.Error:
+                self.stats.increment("errors")
+                return None
+            if row is None:
+                self.stats.increment("misses")
+                return None
+            status, final_url, headers_json, body, stored_at, ttl = row
+            try:
+                status_i = int(status)
+                stored_f = float(stored_at)
+                ttl_f = float(ttl)
+                if (
+                    isinstance(status, bool)
+                    or not math.isfinite(stored_f)
+                    or not math.isfinite(ttl_f)
+                    or ttl_f < 0
+                    or not isinstance(body, (bytes, bytearray, memoryview))
+                    or len(body) > MAX_BODY_BYTES
+                ):
+                    raise ValueError("riga cache malformata")
+                headers = json.loads(headers_json or "{}")
+                if not isinstance(headers, dict):
+                    raise ValueError("header cache malformati")
+            except (TypeError, ValueError, OverflowError):
+                # Riga corrotta/manomessa: scartala, non crashare e non
+                # servirla come risposta valida.
+                try:
+                    self._conn.execute(
+                        "DELETE FROM http_cache WHERE key = ?", (key,)
+                    )
+                    self._conn.commit()
+                except sqlite3.Error:
+                    pass
+                self.stats.increment("errors")
+                self.stats.increment("misses")
+                return None
+            age = time.time() - stored_f
+            stale = age > ttl_f
+            if stale and not allow_stale:
+                self.stats.increment("misses")
+                return None
+            self.stats.increment("hits")
+            out_headers = {str(k): str(v) for k, v in headers.items()}
+            if stale:
+                out_headers["x-osintr-cache-stale"] = "1"
+                out_headers["x-osintr-cache-age-seconds"] = str(int(age))
+            safe_final = str(final_url or url)
+            if _has_sensitive_params(safe_final) or _has_userinfo(safe_final):
+                safe_final = _normalized_url(url)
+            return HttpResponse(
+                url=safe_final,
+                status=status_i,
+                headers=out_headers,
+                body=bytes(body),
+                set_cookies=[],
+                error="",
+            )
 
-    def put(self, method: str, url: str, response: Any) -> bool:
-        if self._conn is None or method.upper() != "GET":
+    def put(
+        self,
+        method: str,
+        url: str,
+        response: Any,
+        *,
+        variant_headers: Mapping[str, str] | None = None,
+    ) -> bool:
+        if method.upper() != "GET":
             return False
-        if _has_sensitive_params(url):
-            self.stats.skipped_sensitive += 1
+        final_url = str(getattr(response, "url", url) or url)
+        if (
+            _has_sensitive_params(url)
+            or _has_sensitive_params(final_url)
+            or _has_userinfo(url)
+            or _has_userinfo(final_url)
+        ):
+            self.stats.increment("skipped_sensitive")
             return False
-        status = int(getattr(response, "status", 0) or 0)
-        body = bytes(getattr(response, "body", b"") or b"")
+        try:
+            status = int(getattr(response, "status", 0) or 0)
+            raw_body = getattr(response, "body", b"") or b""
+            if isinstance(raw_body, str):
+                body = raw_body.encode("utf-8")
+            elif isinstance(raw_body, (bytes, bytearray, memoryview)):
+                body = bytes(raw_body)
+            else:
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
         if status != 200 or len(body) > MAX_BODY_BYTES:
             return False
         host = (urllib.parse.urlsplit(url).hostname or "").lower()
-        try:
-            with self._lock:
+        now = time.time()
+        with self._lock:
+            if self._conn is None or self._closed:
+                return False
+            try:
                 self._conn.execute(
                     "INSERT OR REPLACE INTO http_cache VALUES (?,?,?,?,?,?,?,?)",
                     (
-                        cache_key(method, url),
+                        cache_key(method, url, variant_headers),
                         host,
                         status,
-                        str(getattr(response, "url", url) or url),
+                        _normalized_url(final_url),
                         json.dumps(redact_headers(getattr(response, "headers", {}))),
                         body,
-                        time.time(),
+                        now,
                         ttl_for_url(url),
                     ),
                 )
+                # Cache rigenerabile ma non illimitata: via scadute e,
+                # oltre il tetto, le piu' vecchie.
+                self._conn.execute(
+                    "DELETE FROM http_cache WHERE stored_at + ttl < ?", (now,)
+                )
+                self._conn.execute(
+                    "DELETE FROM http_cache WHERE key IN ("
+                    "SELECT key FROM http_cache ORDER BY stored_at DESC "
+                    "LIMIT -1 OFFSET ?)",
+                    (MAX_CACHE_ENTRIES,),
+                )
                 self._conn.commit()
-        except sqlite3.Error:
-            self.stats.errors += 1
-            return False
-        self.stats.stores += 1
+            except sqlite3.Error:
+                try:
+                    self._conn.rollback()
+                except sqlite3.Error:
+                    pass
+                self.stats.increment("errors")
+                return False
+        self.stats.increment("stores")
         return True
 
     def count(self) -> int:
-        if self._conn is None:
-            return 0
-        try:
-            with self._lock:
-                row = self._conn.execute("SELECT COUNT(*) FROM http_cache").fetchone()
-            return int(row[0]) if row else 0
-        except sqlite3.Error:
-            return 0
+        with self._lock:
+            if self._conn is None or self._closed:
+                return 0
+            try:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) FROM http_cache"
+                ).fetchone()
+                return int(row[0]) if row else 0
+            except sqlite3.Error:
+                return 0
 
     def close(self) -> None:
-        if self._conn is not None:
-            try:
-                self._conn.close()
-            except sqlite3.Error:
-                pass
-            self._conn = None
+        # Stesso lock di get/put/count: chiusura concorrente non puo'
+        # chiudere la connessione mentre un altro thread la usa.
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            conn, self._conn = self._conn, None
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
 
 
 @dataclass
@@ -255,6 +412,12 @@ class CachedHttpClient:
     cache: HttpCache
     mode: str = "on"  # on | refresh | off
     _stats_lock: threading.Lock = field(default_factory=threading.Lock)
+    _flight_guard: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
+    _flights: dict[str, list[Any]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     @property
     def stats(self) -> CacheStats:
@@ -266,10 +429,28 @@ class CachedHttpClient:
         if self.mode == "off" or method.upper() != "GET":
             return False
         names = {str(k).lower() for k in (headers or {})}
-        if names & {"authorization", "cookie", "x-api-key", "api-key"}:
-            self.cache.stats.skipped_sensitive += 1
+        if names & SENSITIVE_HEADERS:
+            self.cache.stats.increment("skipped_sensitive")
             return False
         return True
+
+    def _flight_lock(self, key: str) -> threading.Lock:
+        with self._flight_guard:
+            entry = self._flights.get(key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._flights[key] = entry
+            entry[1] += 1
+            return entry[0]
+
+    def _release_flight(self, key: str) -> None:
+        with self._flight_guard:
+            entry = self._flights.get(key)
+            if entry is None:
+                return
+            entry[1] -= 1
+            if entry[1] <= 0:
+                self._flights.pop(key, None)
 
     def request(
         self,
@@ -279,23 +460,45 @@ class CachedHttpClient:
         data: bytes | None = None,
     ) -> Any:
         cacheable = data is None and self._cacheable_request(method, headers)
-        if cacheable and self.mode == "on":
-            hit = self.cache.get(method, url)
-            if hit is not None:
-                return hit
-        response = self.inner.request(url, method=method, headers=headers, data=data)
-        if cacheable:
-            self.cache.put(method, url, response)
-            host = (urllib.parse.urlsplit(url).hostname or "").lower()
-            if (
-                self.mode == "on"
-                and int(getattr(response, "status", 0) or 0) == 0
-                and host in {"brasilapi.com.br", "minhareceita.org"}
-            ):
-                stale = self.cache.get(method, url, allow_stale=True)
-                if stale is not None:
-                    return stale
-        return response
+        if not cacheable:
+            return self.inner.request(
+                url, method=method, headers=headers, data=data
+            )
+        # Singleflight: N thread sulla stessa GET/variante fanno una
+        # sola chiamata di rete; gli altri rileggono la cache. In
+        # refresh il primo riscrive e gli altri possono riusare il
+        # risultato appena salvato invece di martellare il provider.
+        key = cache_key(method, url, headers)
+        lock = self._flight_lock(key)
+        try:
+            with lock:
+                if self.mode == "on":
+                    hit = self.cache.get(
+                        method, url, variant_headers=headers
+                    )
+                    if hit is not None:
+                        return hit
+                response = self.inner.request(
+                    url, method=method, headers=headers, data=data
+                )
+                self.cache.put(
+                    method, url, response, variant_headers=headers
+                )
+                host = (urllib.parse.urlsplit(url).hostname or "").lower()
+                if (
+                    self.mode == "on"
+                    and int(getattr(response, "status", 0) or 0) == 0
+                    and host in {"brasilapi.com.br", "minhareceita.org"}
+                ):
+                    stale = self.cache.get(
+                        method, url, allow_stale=True,
+                        variant_headers=headers,
+                    )
+                    if stale is not None:
+                        return stale
+                return response
+        finally:
+            self._release_flight(key)
 
     def get(
         self,

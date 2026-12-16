@@ -1,6 +1,6 @@
 """OSINTR runtime: domain model, ports, adapters, scanners and use cases."""
 
-__version__ = "0.18.11"
+__version__ = "0.18.40"
 VERSION = __version__
 
 __all__ = ["VERSION", "__version__"]

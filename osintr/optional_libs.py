@@ -209,7 +209,7 @@ def _normalize_name(name: Any) -> str:
 def name_similarity(first: Any, second: Any) -> float:
     """Similarita' 0-100 tra nomi, prudente con sottoinsiemi di token.
 
-    "ANTONIO ESEMPIO" vs "ANTONIO ESEMPIO DA SILVA" deve
+    "ANTONIO EXEMPLO SINTETICO" vs "ANTONIO EXEMPLO SINTETICO OLIVEIRA" deve
     risultare candidato (stessa persona plausibile da verificare), mentre
     nomi generici corti non devono mai superare la soglia da soli.
     """

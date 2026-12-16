@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 import urllib.parse
-from typing import Any, Mapping
+from typing import Any
 
 from ..analysis.concurrency import map_ordered
 from ..ports.http import HttpClient

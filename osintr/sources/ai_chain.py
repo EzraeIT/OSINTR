@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from ..analysis.graph_model import redact_text
 from ._common import SourceResult, error_result, skipped_result
 
 # Ordine della catena. I nomi corrispondono a ``provider`` nelle sorgenti.
@@ -116,7 +117,7 @@ class AIChain:
             try:
                 result = complete(prompt, source_id)
             except Exception as exc:
-                detail = f"{type(exc).__name__}: {str(exc)[:200]}"
+                detail = f"{type(exc).__name__}: {redact_text(str(exc), 200)}"
                 attempts.append({"provider": name, "esito": "errore", "dettaglio": detail})
                 failures.append(f"{label}: {detail}")
                 continue
@@ -125,7 +126,7 @@ class AIChain:
                     skipped += 1
                     attempts.append({"provider": name, "esito": "saltato", "dettaglio": "chiave non impostata o provider saltato"})
                     continue
-                detail = str(result.status.error or "errore non specificato")[:300]
+                detail = redact_text(result.status.error or "errore non specificato", 300)
                 attempts.append({"provider": name, "esito": "errore", "dettaglio": detail})
                 failures.append(f"{label}: {detail}")
                 continue
@@ -176,7 +177,7 @@ class AIChain:
             except Exception as exc:  # un provider che solleva non aborta la catena
                 failures.append(
                     f"{PROVIDER_LABELS.get(name, name)}: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}: {redact_text(str(exc), 300)}"
                 )
                 continue
             if result.ok:
@@ -186,7 +187,7 @@ class AIChain:
                 continue
             failures.append(
                 f"{PROVIDER_LABELS.get(name, name)}: "
-                f"{result.status.error or 'errore non specificato'}"
+                f"{redact_text(result.status.error or 'errore non specificato', 300)}"
             )
         if failures:
             return error_result(

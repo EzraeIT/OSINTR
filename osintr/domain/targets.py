@@ -139,17 +139,20 @@ def sanitize_target(raw: str) -> str:
 
 
 def is_email_target(target: str) -> bool:
-    return bool(
-        re.match(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", target.strip())
-    )
+    from ..validation.email import validate_email_format
+    try:
+        validate_email_format(target.strip())
+        return True
+    except ValueError:
+        return False
 
 
 def is_pt_nif_target(target: str) -> bool:
     """NIF portoghese di persona giuridica: 9 cifre, checksum valido.
 
     Prima cifra 5/6/8/9 (pessoa coletiva e assimilati): un numero di
-    9 cifre cosi' fatto veniva letto come telefono (caso 500000000,
-    CRIPTO ESEMPIO). Il checksum scarta circa 9 numeri su 10, quindi un
+    9 cifre cosi' fatto veniva letto come telefono (caso 512345678,
+    ALFA CRIPTO). Il checksum scarta circa 9 numeri su 10, quindi un
     telefono spagnolo di 9 cifre resta telefono salvo coincidenza
     del checksum con prima cifra societaria: ambiguita' dichiarata.
     """
@@ -172,7 +175,7 @@ def cnpj_format_status(target: str) -> str:
         r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}", value
     ):
         return "formatted"
-    # Solo cifre e separatori: "lotto-esempio.com.br" o "a-1.example" sono domini, non CNPJ.
+    # Solo cifre e separatori: "sorte10.com.br" o "a-1.example" sono domini, non CNPJ.
     if (
         re.fullmatch(r"[\d./\-\s]+", value)
         and re.search(r"\d", value)
@@ -225,7 +228,26 @@ def is_iban_target(target: str) -> bool:
 
 
 def is_evm_wallet_target(target: str) -> bool:
-    return bool(re.fullmatch(r"0x[0-9a-fA-F]{39,40}", target.strip()))
+    value = target.strip()
+    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", value):
+        return False
+    from ..analysis.addresses import classify_address
+    return classify_address(value) == "evm"
+
+
+def is_crypto_wallet_target(target: str) -> bool:
+    """Wallet checksum-validi di tutte le famiglie supportate.
+
+    Solana senza contesto e' ambiguo con stringhe base58 generiche:
+    come target nudo si accetta solo da 40 caratteri in su; in cascata,
+    dove la provenienza dichiara che e' un wallet, vale classify_address.
+    """
+    from ..analysis.addresses import classify_address
+    value = target.strip()
+    family = classify_address(value)
+    if family in {"evm", "btc", "ltc", "tron", "doge", "xrp", "xlm"}:
+        return True
+    return family == "sol" and len(value) >= 40
 
 
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -359,7 +381,7 @@ def is_domain_target(target: str) -> bool:
             re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
             for label in labels
         )
-        and bool(re.fullmatch(r"[A-Za-z0-9-]{2,63}", labels[-1]))
+        and bool(re.fullmatch(r"(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})", labels[-1], re.I))
     )
 
 
@@ -394,9 +416,7 @@ def classify_target_details(target: str) -> dict[str, Any]:
         return {"type": TargetType.IBAN.value}
     if is_tron_wallet_target(value):
         return {"type": TargetType.WALLET_TRON.value}
-    if is_evm_wallet_target(value):
-        return {"type": TargetType.WALLET_BLOCKCHAIN.value}
-    if is_btc_wallet_target(value):
+    if is_crypto_wallet_target(value):
         return {"type": TargetType.WALLET_BLOCKCHAIN.value}
     if is_company_name_target(value):
         return {"type": TargetType.COMPANY_NAME.value}

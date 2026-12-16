@@ -36,7 +36,7 @@ SOURCE_ID = "edgar"
 SEARCH_URL = "https://www.sec.gov/cgi-bin/browse-edgar"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 # User-Agent dichiarativo richiesto dalla policy SEC (nome + contatto).
-USER_AGENT = "osintr Analista Carollo osintr@example.invalid"
+USER_AGENT = "osintr contatto@esempio.invalid"
 MAX_COMPANIES = 10
 MAX_FILINGS = 10
 _ATOM = "{http://www.w3.org/2005/Atom}"

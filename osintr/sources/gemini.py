@@ -1,6 +1,6 @@
 """Optional Gemini synthesis of collected data (the only non-passive-OSINT step).
 
-Politica di retry (10 dicembre 2026): nella scansione ESEMPIO l'analisi è
+Politica di retry (10 dicembre 2026): nella scansione QZX l'analisi è
 fallita in 2 scansioni su 13, sempre con 503 su tutti i modelli e senza
 alcun retry. Ora ogni modello viene ritentato: un primo giro su tutti i
 modelli con breve attesa tra un modello e l'altro, poi — solo se almeno
@@ -27,6 +27,7 @@ from ..ports.http import HttpClient
 from ._common import SourceResult, error_result, ok_result, skipped_result
 from .ai_common import (
     PROMPT,
+    bounded_prompt_data,
     RETRYABLE_STATUSES,
     _classify,
     _explain,
@@ -102,7 +103,10 @@ class GeminiSource:
                 return (f"{model}: risposta non valida ({exc})", "retryable", None)
             return (f"{model}: ok", "ok", text)
         if status:
-            return (f"{model}: status {status}", _classify(status), None)
+            from .provider_health import parse_retry_after
+
+            return (f"{model}: status {status}", _classify(status), None,
+                    parse_retry_after(getattr(response, "headers", None)))
         # Nessuno status: errore di rete, transitorio.
         return (
             f"{model}: {getattr(response, 'error', 'errore di rete')}",
@@ -115,9 +119,7 @@ class GeminiSource:
     ) -> SourceResult[dict[str, Any]]:
         prompt = PROMPT.format(
             target=target,
-            data=json.dumps(data, indent=2, ensure_ascii=False, default=str)[
-                : self.max_chars
-            ],
+            data=bounded_prompt_data(data, self.max_chars),
         )
         return self.complete(prompt)
 
@@ -130,7 +132,12 @@ class GeminiSource:
                 source_id, "GOOGLE_API_KEY non impostata (usa --setup o l'ambiente)"
             )
         api_key = "".join(self.api_key.split())
-        prompt = prompt[: self.max_chars + 4000]
+        if len(prompt) > self.max_chars + 4000:
+            return error_result(
+                source_id,
+                "Prompt AI oltre il budget: non troncato in silenzio, "
+                "riduci le evidenze o usa la spiegazione citata.",
+            )
         body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
         run = run_model_attempts(
             self.models,

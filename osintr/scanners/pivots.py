@@ -23,7 +23,7 @@ from .username import UsernameScanner
 
 Payload = tuple[dict[str, Any], list[str]]
 
-_CHAIN_FAMILY = {"bitcoin": "btc", "ethereum": "evm", "tron": "tron"}
+_CHAIN_FAMILY = {"bitcoin": "btc", "ethereum": "evm", "tron": "tron", "solana": "sol"}
 
 
 def _value(result: SourceResult[Any], errors: list[str], label: str) -> Any:
@@ -93,15 +93,20 @@ def crypto_pivot(
     errors: list[str] = []
     result: dict[str, Any] = {}
     chain = services.blockchain
-    for name in ("bitcoin", "tron", "ethereum"):
-        for address in addresses.get(name, [])[: config.pivot_max_addresses]:
+    truncated: list[str] = []
+    for raw_name in sorted(addresses):
+        name = _CHAIN_FAMILY.get(raw_name, raw_name)
+        values = list(dict.fromkeys(addresses.get(raw_name, []) or []))
+        if len(values) > config.pivot_max_addresses:
+            truncated.append(f"{name}: {len(values) - config.pivot_max_addresses} indirizzi oltre il tetto pivot ({config.pivot_max_addresses}/famiglia) non analizzati qui; restano target in cascata")
+        for address in values[: config.pivot_max_addresses]:
             if chain is None:
                 results = [
                     empty_source("blockchain", "BlockchainSources non configurato")
                 ]
             else:
                 try:
-                    results = list(chain.snapshot(_CHAIN_FAMILY[name], address))
+                    results = list(chain.snapshot(name, address))
                 except Exception as exc:
                     results = [
                         empty_source("blockchain", f"{type(exc).__name__}: {exc}")
@@ -109,6 +114,8 @@ def crypto_pivot(
             result.setdefault(name, {})[address] = [
                 _value(item, errors, f"{name} {address}") for item in results
             ]
+    if truncated:
+        result["_truncated"] = truncated
     return result, errors
 
 
@@ -126,7 +133,10 @@ def company_pivot(
     content = services.content_or_none()
     result: dict[str, Any] = {}
 
-    def screening(name: Any, label: str) -> Any:
+    def screening(
+        name: Any, label: str, *, country: str | None = None,
+        identifier_type: str | None = None, identifier: str | None = None,
+    ) -> Any:
         if not name:
             return {"_note": "nessuna ragione sociale disponibile"}
         if content is None:
@@ -135,7 +145,15 @@ def company_pivot(
             )
         else:
             source = safe_call(
-                "sanctions_screening", content.sanctions_screening, str(name)
+                "sanctions_screening",
+                lambda: content.sanctions_screening(
+                    str(name), country=country,
+                    entity_type="organizzazione",
+                    identifiers=(
+                        [{"type": identifier_type, "value": identifier,
+                          "country": country}] if identifier else None
+                    ),
+                ),
             )
         return _value(source, errors, f"{label} sanctions")
 
@@ -148,7 +166,10 @@ def company_pivot(
         name = data.get("razao_social") if isinstance(data, dict) else None
         result.setdefault("cnpj", {})[cnpj] = {
             "registry": data,
-            "sanctions_screening": screening(name, cnpj),
+            "sanctions_screening": screening(
+                name, cnpj, country="BR", identifier_type="cnpj",
+                identifier=cnpj,
+            ),
         }
     for piva in company_ids.get("piva", [])[: config.pivot_max_company_ids]:
         cleaned = re.sub(r"\s+", "", piva).upper()
@@ -160,7 +181,10 @@ def company_pivot(
         name = data.get("name") if isinstance(data, dict) else None
         result.setdefault("piva", {})[piva] = {
             "registry": data,
-            "sanctions_screening": screening(name, piva),
+            "sanctions_screening": screening(
+                name, piva, country=cleaned[:2], identifier_type="piva",
+                identifier=cleaned,
+            ),
         }
     return result, errors
 
@@ -171,9 +195,14 @@ def social_pivot(
     if not social:
         return {"_note": "nessun link a profili social ufficiali trovato nel sito"}, []
     handles: list[tuple[str, str]] = []
+    official_platforms: dict[str, list[str]] = {}
     for platform, values in social.items():
         for handle in values:
-            if handle not in [h for _, h in handles]:
+            key = str(handle).casefold()
+            official_platforms.setdefault(key, [])
+            if platform not in official_platforms[key]:
+                official_platforms[key].append(platform)
+            if key not in [h.casefold() for _, h in handles]:
                 handles.append((platform, handle))
     handles = handles[: config.pivot_max_handles]
     errors: list[str] = []
@@ -181,7 +210,11 @@ def social_pivot(
     scanner = UsernameScanner(services, config)
     for platform, handle in handles:
         try:
-            pivot = scanner.pivot(handle)
+            # Solo le piattaforme linkate dal sito sono corroborate.
+            # Lo stesso handle altrove resta possibile omonimia.
+            pivot = scanner.pivot(handle, context={
+                "official_platforms": official_platforms.get(handle.casefold(), [platform]),
+            })
         except Exception as exc:
             errors.append(f"{handle}: {type(exc).__name__}: {exc}")
             continue

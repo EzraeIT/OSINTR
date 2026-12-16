@@ -38,7 +38,7 @@ API_BASE = "https://ais.openwaters.io/v1"
 MAX_VESSELS = 50
 # La policy Open Waters richiede uno User-Agent con app, versione e
 # contatto: dichiarato, mai anonimo.
-USER_AGENT = "osintr/0.5.0 (osintr@example.invalid)"
+USER_AGENT = "osintr/0.5.0 (contatto@esempio.invalid)"
 _MMSI = re.compile(r"^\d{9}$")
 
 

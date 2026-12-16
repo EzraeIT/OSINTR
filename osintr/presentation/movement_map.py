@@ -25,7 +25,7 @@ from typing import Any, Mapping, Sequence
 from ..domain.timeparse import parse_iso_datetime
 
 from reportlab.graphics.shapes import Circle, Drawing, Line, String
-from reportlab.lib.colors import HexColor, white
+from reportlab.lib.colors import HexColor
 
 __all__ = [
     "RELIABILITY_COLORS",

@@ -27,11 +27,18 @@ _DMS_RE = re.compile(
 _DECIMAL_RE = re.compile(r"^\s*(?P<value>-?\d+(?:\.\d+)?)\s*(?P<hem>[NSEWnsew])?\s*$")
 
 
+def _finite_number(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} deve essere un numero")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{label} non finita")
+    return number
+
+
 def validate_latitude(latitude: float) -> float:
     """Valida una latitudine in gradi decimali (-90..90)."""
-    value = float(latitude)
-    if math.isnan(value) or math.isinf(value):
-        raise ValueError("latitudine non finita")
+    value = _finite_number(latitude, "latitudine")
     if not -90.0 <= value <= 90.0:
         raise ValueError(f"latitudine fuori intervallo: {latitude!r}")
     return value
@@ -39,9 +46,7 @@ def validate_latitude(latitude: float) -> float:
 
 def validate_longitude(longitude: float) -> float:
     """Valida una longitudine in gradi decimali (-180..180)."""
-    value = float(longitude)
-    if math.isnan(value) or math.isinf(value):
-        raise ValueError("longitudine non finita")
+    value = _finite_number(longitude, "longitudine")
     if not -180.0 <= value <= 180.0:
         raise ValueError(f"longitudine fuori intervallo: {longitude!r}")
     return value
@@ -80,7 +85,7 @@ class Coordinate:
             lon = data["longitude"]
         except KeyError as exc:
             raise ValueError("dict coordinata incompleto: mancano latitude/longitude") from exc
-        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+        if isinstance(lat, bool) or isinstance(lon, bool) or not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
             raise ValueError("latitude/longitude devono essere numeri")
         return cls(float(lat), float(lon))
 
@@ -95,6 +100,10 @@ def _parse_dms_component(text: str, *, is_latitude: bool) -> float:
     hemisphere = (match.group("hem") or "").upper()
     if minutes >= 60.0 or seconds >= 60.0:
         raise ValueError(f"minuti/secondi fuori intervallo in {text!r}")
+    if ("." in match.group("deg") and (match.group("min") or match.group("sec"))) or (
+        match.group("min") and "." in match.group("min") and match.group("sec")
+    ):
+        raise ValueError(f"componente DMS ambigua (frazioni miste) in {text!r}")
     if is_latitude and hemisphere not in {"N", "S"}:
         raise ValueError(f"emisfero latitudine non valido in {text!r}")
     if not is_latitude and hemisphere not in {"E", "W"}:
@@ -116,6 +125,8 @@ def _parse_decimal_component(text: str, *, is_latitude: bool) -> float:
             raise ValueError(f"emisfero latitudine non valido in {text!r}")
         if not is_latitude and hemisphere not in {"E", "W"}:
             raise ValueError(f"emisfero longitudine non valido in {text!r}")
+        if match.group("value").startswith("-") and hemisphere in {"N", "E"}:
+            raise ValueError(f"segno ed emisfero contraddittori in {text!r}")
         value = abs(value) if hemisphere in {"N", "E"} else -abs(value)
     return validate_latitude(value) if is_latitude else validate_longitude(value)
 
@@ -172,10 +183,13 @@ def bearing_degrees(a: Coordinate, b: Coordinate) -> float:
 
 def destination_point(origin: Coordinate, bearing_deg: float, distance_km: float) -> Coordinate:
     """Punto raggiunto da ``origin`` seguendo azimut e distanza (km)."""
+    distance_km = _finite_number(distance_km, "distanza")
+    bearing_value = _finite_number(bearing_deg, "azimut")
     if distance_km < 0:
         raise ValueError("distanza negativa")
-    if not 0.0 <= float(bearing_deg) < 360.0:
+    if not 0.0 <= bearing_value <= 360.0:
         raise ValueError("azimut fuori intervallo 0..360")
+    bearing_deg = bearing_value % 360.0
     angular = distance_km / EARTH_RADIUS_KM
     bearing = math.radians(float(bearing_deg))
     lat1 = math.radians(origin.latitude)
@@ -202,20 +216,31 @@ class BoundingBox:
     max_longitude: float
 
     def __post_init__(self) -> None:
-        validate_latitude(self.min_latitude)
-        validate_latitude(self.max_latitude)
-        validate_longitude(self.min_longitude)
-        validate_longitude(self.max_longitude)
+        object.__setattr__(self, "min_latitude", validate_latitude(self.min_latitude))
+        object.__setattr__(self, "max_latitude", validate_latitude(self.max_latitude))
+        object.__setattr__(self, "min_longitude", validate_longitude(self.min_longitude))
+        object.__setattr__(self, "max_longitude", validate_longitude(self.max_longitude))
         if self.min_latitude > self.max_latitude:
             raise ValueError("min_latitude maggiore di max_latitude")
-        if self.min_longitude > self.max_longitude:
-            raise ValueError("min_longitude maggiore di max_longitude")
+        # min_longitude > max_longitude rappresenta un box che attraversa
+        # l'antimeridiano (es. 179 -> -179), non un errore.
+
+    @property
+    def crosses_antimeridian(self) -> bool:
+        return self.min_longitude > self.max_longitude
+
+    @property
+    def longitude_span_degrees(self) -> float:
+        if self.crosses_antimeridian:
+            return (180.0 - self.min_longitude) + (self.max_longitude + 180.0)
+        return self.max_longitude - self.min_longitude
 
     def contains(self, point: Coordinate) -> bool:
-        return (
-            self.min_latitude <= point.latitude <= self.max_latitude
-            and self.min_longitude <= point.longitude <= self.max_longitude
-        )
+        if not self.min_latitude <= point.latitude <= self.max_latitude:
+            return False
+        if self.crosses_antimeridian:
+            return point.longitude >= self.min_longitude or point.longitude <= self.max_longitude
+        return self.min_longitude <= point.longitude <= self.max_longitude
 
     def to_dict(self) -> dict[str, float]:
         return {
@@ -223,6 +248,8 @@ class BoundingBox:
             "min_longitude": self.min_longitude,
             "max_latitude": self.max_latitude,
             "max_longitude": self.max_longitude,
+            "crosses_antimeridian": self.crosses_antimeridian,
+            "longitude_span_degrees": self.longitude_span_degrees,
         }
 
 
@@ -230,16 +257,24 @@ def bounding_box(points: list[Coordinate]) -> BoundingBox:
     """Bounding box minima che contiene tutti i punti forniti."""
     if not points:
         raise ValueError("lista di punti vuota")
+    longitudes = sorted(p.longitude for p in points)
+    # Arco longitudinale piu' corto: punti ai due lati dell'antimeridiano
+    # non devono produrre un box quasi mondiale.
+    gaps = []
+    for index, lon in enumerate(longitudes):
+        nxt = longitudes[(index + 1) % len(longitudes)]
+        gap = (nxt - lon) % 360.0
+        gaps.append((gap, nxt, lon))
+    _, min_lon, max_lon = max(gaps)
     return BoundingBox(
-        min(p.latitude for p in points),
-        min(p.longitude for p in points),
-        max(p.latitude for p in points),
-        max(p.longitude for p in points),
+        min(p.latitude for p in points), min_lon,
+        max(p.latitude for p in points), max_lon,
     )
 
 
 def bounding_box_around(center: Coordinate, radius_km: float) -> BoundingBox:
     """Bounding box approssimata attorno a un centro entro ``radius_km``."""
+    radius_km = _finite_number(radius_km, "raggio")
     if radius_km < 0:
         raise ValueError("raggio negativo")
     if radius_km == 0:
@@ -247,11 +282,14 @@ def bounding_box_around(center: Coordinate, radius_km: float) -> BoundingBox:
     dlat = math.degrees(radius_km / EARTH_RADIUS_KM)
     cos_lat = max(abs(math.cos(math.radians(center.latitude))), 1e-9)
     dlon = math.degrees(radius_km / (EARTH_RADIUS_KM * cos_lat))
+    if dlon >= 180.0:
+        min_lon, max_lon = -180.0, 180.0
+    else:
+        min_lon = (center.longitude - dlon + 540.0) % 360.0 - 180.0
+        max_lon = (center.longitude + dlon + 540.0) % 360.0 - 180.0
     return BoundingBox(
-        max(-90.0, center.latitude - dlat),
-        max(-180.0, center.longitude - dlon),
-        min(90.0, center.latitude + dlat),
-        min(180.0, center.longitude + dlon),
+        max(-90.0, center.latitude - dlat), min_lon,
+        min(90.0, center.latitude + dlat), max_lon,
     )
 
 
@@ -264,8 +302,15 @@ class GridCell:
     cell_size_deg: float
 
     def __post_init__(self) -> None:
-        if self.cell_size_deg <= 0:
-            raise ValueError("cell_size_deg deve essere positiva")
+        object.__setattr__(self, "cell_size_deg", _finite_number(self.cell_size_deg, "cell_size_deg"))
+        if self.cell_size_deg <= 0 or self.cell_size_deg > 180.0:
+            raise ValueError("cell_size_deg deve essere tra 0 (escluso) e 180")
+        if isinstance(self.row, bool) or isinstance(self.column, bool) or not isinstance(self.row, int) or not isinstance(self.column, int):
+            raise ValueError("row/column devono essere interi")
+        max_row = math.ceil(180.0 / self.cell_size_deg) - 1
+        max_column = math.ceil(360.0 / self.cell_size_deg) - 1
+        if not 0 <= self.row <= max_row or not 0 <= self.column <= max_column:
+            raise ValueError("cella fuori dalla griglia mondiale")
 
     @property
     def key(self) -> str:
@@ -290,19 +335,18 @@ class GridCell:
 
 def grid_cell(point: Coordinate, cell_size_deg: float) -> GridCell:
     """Cella di griglia che contiene il punto (dimensione in gradi)."""
-    if cell_size_deg <= 0:
-        raise ValueError("cell_size_deg deve essere positiva")
-    if cell_size_deg > 180.0:
-        raise ValueError("cell_size_deg troppo grande")
-    row = int(math.floor((point.latitude + 90.0) / cell_size_deg))
-    column = int(math.floor((point.longitude + 180.0) / cell_size_deg))
+    cell_size_deg = _finite_number(cell_size_deg, "cell_size_deg")
+    if cell_size_deg <= 0 or cell_size_deg > 180.0:
+        raise ValueError("cell_size_deg deve essere tra 0 (escluso) e 180")
+    row = min(int(math.floor((point.latitude + 90.0) / cell_size_deg)), math.ceil(180.0 / cell_size_deg) - 1)
+    column = min(int(math.floor((point.longitude + 180.0) / cell_size_deg)), math.ceil(360.0 / cell_size_deg) - 1)
     return GridCell(row, column, cell_size_deg)
 
 
 def encode_geohash(point: Coordinate, precision: int = 8) -> str:
     """Codifica geohash (base32) del punto, con la precisione richiesta."""
-    if not 1 <= precision <= 12:
-        raise ValueError("precision deve essere tra 1 e 12")
+    if isinstance(precision, bool) or not isinstance(precision, int) or not 1 <= precision <= 12:
+        raise ValueError("precision deve essere un intero tra 1 e 12")
     lat_range = (-90.0, 90.0)
     lon_range = (-180.0, 180.0)
     bits: list[int] = []
@@ -336,7 +380,7 @@ def encode_geohash(point: Coordinate, precision: int = 8) -> str:
 
 def decode_geohash(geohash: str) -> Coordinate:
     """Decodifica un geohash restituendo il centro della cella."""
-    if not geohash or any(c not in _GEOHASH_BASE32 for c in geohash.lower()):
+    if not isinstance(geohash, str) or not 1 <= len(geohash) <= 12 or any(c not in _GEOHASH_BASE32 for c in geohash.lower()):
         raise ValueError(f"geohash non valido: {geohash!r}")
     lat_range = (-90.0, 90.0)
     lon_range = (-180.0, 180.0)

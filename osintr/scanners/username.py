@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from ..analysis.content import extract_profile_urls, strip_ansi
+from ..analysis.social_match import assess_social_profiles, normalize_platform_name
 from ..domain.targets import Target, TargetType
 from ..sources._common import SourceResult
 from ._common import (
@@ -21,46 +23,82 @@ from ._common import (
 )
 
 
+_PROFILE_LINE_RE = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
+_ALIAS_PATTERNS = (
+    re.compile(r"(?i)\balias(?:es)?\s*(?:found|discovered)?\s*[:=]\s*([A-Za-z0-9][A-Za-z0-9._-]{1,63})"),
+    re.compile(r"(?i)\busername\s+([A-Za-z0-9][A-Za-z0-9._-]{1,63})\s+is linked to\b"),
+    re.compile(r"(?i)\blinked username\s*[:=]\s*([A-Za-z0-9][A-Za-z0-9._-]{1,63})"),
+)
+
+
+def _found_profile_lines(raw: Any) -> list[str]:
+    """Solo righe ``[+]`` con URL profilo, deduplicate per URL canonico."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw_line in strip_ansi(str(raw or "")).splitlines():
+        line = raw_line.strip()
+        if not line.startswith("[+]"):
+            continue
+        match = _PROFILE_LINE_RE.search(line)
+        if not match:
+            continue
+        url = match.group(0).rstrip(".,;:!?")
+        key = url.casefold().rstrip("/")
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(line[3:].strip())
+    return found
+
+
 def _parse_maigret(value: dict[str, Any]) -> dict[str, Any]:
     """Estrae siti trovati e alias dall'output testuale di Maigret.
 
     Maigret stampa ``[+] Sito: URL`` per i riscontri (come Sherlock) e
-    puo' segnalare alias scoperti ("username ... is linked to ...").
-    Il punteggio di affidabilita' per sito non e' nell'output testuale
-    breve: i riscontri qui sono informativi e vanno incrociati.
+    puo' segnalare alias scoperti. Il punteggio di affidabilita' per
+    sito non e' nell'output testuale breve: i riscontri sono esistenza
+    del profilo, non prova che appartenga alla stessa persona.
     Attenzione (verificato live 2026-12-11): Maigret stampa anche
     righe di servizio che iniziano con ``[+]`` ma non sono riscontri
     ("[+] DB auto-update: ...", "[+] MAIGRET 0.6.7 - ...", "[+] Using
     sites database: ..."): si contano solo le righe con un URL.
     """
-    lines = str(value.get("raw_output", "")).splitlines()
-    found = [
-        line[3:].strip()
-        for line in lines
-        if line.strip().startswith("[+]") and "http" in line
-    ]
-    aliases = sorted(
-        {
-            line.split(":", 1)[1].strip()
-            for line in lines
-            if "alias" in line.lower() and ":" in line
-        }
-    )
+    raw = value.get("raw_output", "")
+    found = _found_profile_lines(raw)
+    aliases: list[str] = []
+    seen_aliases: set[str] = set()
+    for line in strip_ansi(str(raw or "")).splitlines():
+        for pattern in _ALIAS_PATTERNS:
+            match = pattern.search(line)
+            if not match:
+                continue
+            alias = match.group(1).strip(" .,;:)")
+            key = alias.casefold()
+            if (
+                key not in seen_aliases
+                and ".." not in alias
+                and key not in {"http", "https", "www"}
+                and not line[match.end(1):].lstrip().startswith("://")
+            ):
+                seen_aliases.add(key)
+                aliases.append(alias)
     return {
         "found_on": found,
         "found_count": len(found),
-        "aliases": aliases,
-        "raw_output": value.get("raw_output", ""),
+        "aliases": sorted(aliases, key=str.casefold),
+        "raw_output": raw,
+        "_note": "stesso handle su piu' siti = possibile omonimia finche' non c'e' una corroborazione indipendente",
     }
 
 
 def _parse_sherlock(value: dict[str, Any]) -> dict[str, Any]:
-    lines = str(value.get("raw_output", "")).splitlines()
-    found = [line[3:].strip() for line in lines if line.strip().startswith("[+]")]
+    raw = value.get("raw_output", "")
+    found = _found_profile_lines(raw)
     return {
         "found_on": found,
         "found_count": len(found),
-        "raw_output": value.get("raw_output", ""),
+        "raw_output": raw,
+        "_note": "stesso handle su piu' siti = possibile omonimia finche' non c'e' una corroborazione indipendente",
     }
 
 
@@ -68,21 +106,39 @@ def _parse_socialscan(value: dict[str, Any]) -> dict[str, Any]:
     taken: list[str] = []
     available: list[str] = []
     unknown: list[str] = []
-    for line in str(value.get("raw_output", "")).splitlines():
-        clean = line.strip()
-        if not clean or clean.lower().startswith(("platform", "-")):
+    seen: set[tuple[str, str]] = set()
+    for raw_line in strip_ansi(str(value.get("raw_output", ""))).splitlines():
+        clean = raw_line.strip()
+        lowered = clean.casefold()
+        if not clean or lowered.startswith(("platform", "-", "[*]", "checking")):
             continue
-        if "taken" in clean.lower():
-            taken.append(clean)
-        elif "available" in clean.lower():
-            available.append(clean)
+        # Ordine essenziale: "not available"/"unavailable" contengono
+        # "available" ma significano profilo presente o esito ambiguo,
+        # mai disponibilita' confermata.
+        if any(marker in lowered for marker in (
+            "not available", "already taken", "username taken", ": taken",
+            " taken", "registered",
+        )):
+            bucket_name, bucket = "taken", taken
+        elif any(marker in lowered for marker in (
+            "unavailable", "error", "timeout", "rate limit", "429",
+            "blocked", "captcha", "unknown", "failed",
+        )):
+            bucket_name, bucket = "unknown", unknown
+        elif "available" in lowered or "not taken" in lowered:
+            bucket_name, bucket = "available", available
         else:
-            unknown.append(clean)
+            bucket_name, bucket = "unknown", unknown
+        key = (bucket_name, lowered)
+        if key not in seen:
+            seen.add(key)
+            bucket.append(clean)
     return {
         "taken_on": taken,
         "available_on": available,
         "unclear_or_errors": unknown,
-        "raw_output": value.get("raw_output", "")[:3000],
+        "raw_output": str(value.get("raw_output", ""))[:3000],
+        "_note": "taken prova esistenza dell'handle, non identita' della persona",
     }
 
 
@@ -103,6 +159,81 @@ def _toutatis_data(value: dict[str, Any]) -> dict[str, Any]:
         "raw_output": strip_ansi(str(value.get("raw_output", "")))[:2000],
         "_note": "email/telefono, se presenti nell'output, sono parzialmente mascherati da Instagram stesso (es. 'a***o@gmail.com')",
     }
+
+
+def _social_matching(
+    username: str,
+    footprint: Mapping[str, Any],
+    contacts: list[dict[str, Any]],
+    context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Classifica i profili trovati senza attribuire identita'.
+
+    Sherlock/Maigret/socialscan provano esistenza dell'handle, non che
+    i profili appartengano alla stessa persona. Solo un contesto con
+    link ufficiale/reciproco o identificatori condivisi corrobora.
+    """
+    profiles: list[dict[str, Any]] = []
+    for source in ("sherlock", "maigret"):
+        payload = footprint.get(source)
+        if not isinstance(payload, Mapping):
+            continue
+        for line in payload.get("found_on", []) or []:
+            text = str(line)
+            match = _PROFILE_LINE_RE.search(text)
+            platform = text.split(":", 1)[0].strip() if ":" in text else ""
+            profiles.append({
+                "source": source,
+                "platform": platform,
+                "handle": username,
+                "url": match.group(0).rstrip(".,;:!?") if match else "",
+                "status": "found",
+            })
+        for alias in payload.get("aliases", []) or []:
+            profiles.append({
+                "source": source, "platform": "", "handle": str(alias),
+                "status": "found",
+            })
+    socialscan = footprint.get("socialscan")
+    if isinstance(socialscan, Mapping):
+        for key, status in (
+            ("taken_on", "found"),
+            ("available_on", "not_found"),
+            ("unclear_or_errors", "unavailable"),
+        ):
+            for line in socialscan.get(key, []) or []:
+                text = str(line).strip()
+                platform = re.split(r"[:\s]", text, maxsplit=1)[0] if text else ""
+                profiles.append({
+                    "source": "socialscan", "platform": platform,
+                    "handle": username, "status": status,
+                })
+    platforms = footprint.get("platforms")
+    if isinstance(platforms, Mapping):
+        for platform, info in platforms.items():
+            if isinstance(info, Mapping):
+                profiles.append({
+                    "source": "basic_username_check",
+                    "platform": str(platform),
+                    "handle": username,
+                    "url": str(info.get("url") or ""),
+                    "status": str(info.get("status") or (
+                        "found" if info.get("likely_exists") else "not_found"
+                    )),
+                })
+    for contact in contacts:
+        if isinstance(contact, Mapping):
+            profiles.append({
+                "source": "profile_contacts",
+                "platform": str(contact.get("platform") or ""),
+                "handle": str(contact.get("handle") or username),
+                "url": str(contact.get("url") or ""),
+                "status": "found",
+                "display_name": contact.get("possible_display_name"),
+                "emails_found": contact.get("emails_found") or [],
+                "website": contact.get("website") or contact.get("external_url"),
+            })
+    return assess_social_profiles(username, profiles, context=context)
 
 
 @dataclass
@@ -227,6 +358,7 @@ class UsernameScanner:
         errors: list[dict[str, Any]],
         raw_sources: dict[str, Any],
         findings: list[dict[str, Any]],
+        context: Mapping[str, Any] | None = None,
     ) -> None:
         urls = extract_profile_urls(footprint)
         content = self.services.web_content
@@ -240,10 +372,35 @@ class UsernameScanner:
                 failed.append(f"{url}: {result.status.error}")
             elif result.data:
                 contacts.append(result.data)
+        matching = _social_matching(username, footprint, contacts, context)
+        by_url = {
+            str(url).casefold().rstrip("/"): profile
+            for profile in matching.get("profiles", [])
+            for url in profile.get("urls", [])
+        }
+        by_platform_handle = {
+            (
+                normalize_platform_name(profile.get("platform")),
+                str(profile.get("handle") or "").casefold(),
+            ): profile
+            for profile in matching.get("profiles", [])
+        }
+        for contact in contacts:
+            profile = by_url.get(str(contact.get("url") or "").casefold().rstrip("/"))
+            if profile is None:
+                profile = by_platform_handle.get((
+                    normalize_platform_name(contact.get("platform")),
+                    str(contact.get("handle") or username).casefold(),
+                ))
+            if profile is not None:
+                contact["match_status"] = profile["match_status"]
+                contact["match_confidence"] = profile["confidence"]
+                contact["identity_assertion"] = False
+        data["social_matching"] = matching
         data["contact_discovery"] = {
             "profiles_checked": len(urls),
             "contacts_found": contacts,
-            "_note": "email/nomi trovati solo se pubblicati volontariamente in bio dal titolare del profilo - non è una violazione di privacy, sono dati già pubblici sulla pagina stessa",
+            "_note": "email/nomi pubblici in bio; se match_status e' possibile_omonimia possono appartenere a un omonimo e non vanno attribuiti al seed senza corroborazione",
         }
         if failed:
             data["contact_discovery"]["_errors"] = failed
@@ -284,7 +441,7 @@ class UsernameScanner:
             findings=findings,
         )
 
-    def pivot(self, username: str) -> dict[str, Any]:
+    def pivot(self, username: str, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Full username pivot used for official social handles found on sites."""
 
         target = Target(username, username, TargetType.USERNAME)
@@ -297,10 +454,12 @@ class UsernameScanner:
             target, username, data, statuses, errors, raw_sources, findings
         )
         self.contacts_and_instagram(
-            target, username, footprint, data, statuses, errors, raw_sources, findings
+            target, username, footprint, data, statuses, errors, raw_sources,
+            findings, context=context,
         )
         return {
             "username_footprint": data["username_footprint"],
+            "social_matching": data["social_matching"],
             "contact_discovery": data["contact_discovery"],
             "instagram_toutatis": data["instagram_toutatis"],
             "source_status": statuses,

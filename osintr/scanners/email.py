@@ -8,7 +8,7 @@ from typing import Any
 from ..analysis.content import parse_holehe
 from ..domain.targets import Target
 from ..sources._common import SourceResult
-from ..validation.email import FREE_PROVIDERS
+from ..validation.email import FREE_PROVIDERS, analyze_email
 from ._common import (
     ScannerConfig,
     ScannerServices,
@@ -35,6 +35,25 @@ class EmailScanner:
         errors: list[dict[str, Any]] = []
         raw_sources: dict[str, Any] = {}
         findings: list[dict[str, Any]] = []
+        # Analisi tecnica locale (disposable/free/TLD/pattern): segnale
+        # dichiarato, mai prova di frode; prima esisteva ma lo scanner
+        # non la raccoglieva.
+        try:
+            local_risk = analyze_email(email)
+            data["email_local_analysis"] = local_risk.to_dict()
+            statuses["email_local_analysis"] = {"status": "ok"}
+            if local_risk.is_disposable:
+                findings.append({
+                    "code": "EMAIL_DISPOSABLE", "severity": "low",
+                    "confidence": "high", "kind": "fact", "area": "email",
+                    "basis": "email_local_analysis",
+                    "title": "Dominio email temporaneo noto",
+                    "detail": "Il dominio e' nella lista nota dei servizi di posta temporanea: identita' debole, non prova di frode.",
+                })
+        except ValueError as exc:
+            data["email_local_analysis"] = {"error": str(exc)}
+            statuses["email_local_analysis"] = {"status": "error", "error": str(exc)}
+            errors.append({"source": "email_local_analysis", "message": str(exc)})
         for source_id, command, timeout, key in (
             ("holehe", ["holehe", email], self.config.holehe_timeout, "holehe"),
             (
@@ -210,11 +229,14 @@ class EmailScanner:
             ("virustotal", "virustotal", "domain_virustotal"),
             ("otx", "otx", "domain_otx"),
             ("urlscan_search", "urlscan_search", "domain_urlscan_search"),
+            ("email_auth", "email_auth", "domain_email_auth"),
         ):
             if infra is None:
                 result = empty_source(
                     source_id, "InfrastructureSources non configurato"
                 )
+            elif not callable(getattr(infra, method, None)):
+                result = empty_source(source_id, f"adapter senza {method}")
             else:
                 result = safe_call(source_id, getattr(infra, method), domain)
             collect_source(
@@ -229,6 +251,10 @@ class EmailScanner:
             )
             if result.status.status == "error":
                 problems.append(f"{source_id}: {result.status.error}")
+        from ..sources.email_auth import email_auth_finding
+        auth_finding = email_auth_finding(data.get("domain_email_auth"))
+        if auth_finding and domain not in FREE_PROVIDERS:
+            findings.append(auth_finding)
         whois_data = data.get("domain_whois")
         organization = whois_organization(
             whois_data if isinstance(whois_data, dict) else None

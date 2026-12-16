@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import html
 import json
-import math
 from collections import deque
 from typing import Any, Mapping
+
+from .i18n import normalize_lang, verdict_label
 
 _VERDICT_COLORS = {
     "PULITO": "#1e8e4f",
@@ -104,8 +105,8 @@ def _graph_svg(model: Mapping[str, Any]) -> str:
     width = int(max(x for x, _ in positions.values()) + 150)
     height = int(max(y for _, y in positions.values()) + 90)
     parts = [
-        f'<svg id="graph" viewBox="0 0 {width} {height}" role="img" '
-        f'aria-label="Grafo target, entita e correlazioni">'
+        f'<svg id="graph" viewBox="0 0 {width} {height}" role="group" '
+        f'aria-label="Grafo interattivo: {len(nodes)} nodi, {len(edges)} collegamenti. Tab per spostarsi tra i nodi, Invio per dettagli.">'
     ]
     for edge in edges:
         source = positions.get(str(edge.get("source")))
@@ -133,7 +134,7 @@ def _graph_svg(model: Mapping[str, Any]) -> str:
         parts.append(
             f'<g class="node" data-id="{_esc(node["id"])}" '
             f'data-type="{_esc(node.get("type"))}" data-kind="{_esc(node.get("kind"))}" '
-            f'tabindex="0" role="button" aria-label="{_esc(node.get("label"))}">'
+            f'tabindex="0" role="button" aria-pressed="false" aria-label="{_esc(str(node.get("label") or ""))}, {_esc(node.get("type"))}, {_esc(verdict or "senza verdetto")}. Premi Invio per dettagli.">'
             f'<circle cx="{x}" cy="{y}" r="{radius}" fill="{color}"></circle>'
             f'<text x="{x}" y="{y + radius + 16}" text-anchor="middle">'
             f'{_esc(_short(str(node.get("label") or "")))}</text>'
@@ -158,13 +159,21 @@ svg{width:100%;height:auto;min-width:640px}.edge{stroke:var(--muted);stroke-widt
 table{border-collapse:collapse;width:100%;font-size:.92rem}th,td{border-bottom:1px solid var(--line);text-align:left;padding:6px 8px;vertical-align:top}
 .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.9rem}.dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:5px}
 #detail{white-space:pre-wrap;word-break:break-word}code{word-break:break-all}
+.skip{position:absolute;left:-9999px;top:0;background:var(--card);color:var(--text);padding:10px 14px;z-index:10}
+.skip:focus{left:8px;top:8px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.node:focus{outline:none}.node:focus circle,.node:focus-visible circle{stroke:var(--accent);stroke-width:5}
+caption{text-align:left;font-weight:600;padding:6px 8px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+@media(forced-colors:active){.node circle{forced-color-adjust:none}.edge{stroke:CanvasText}}
 """
 
 _JS = """
 const DATA=JSON.parse(document.getElementById('model-data').textContent);
 const byId={};DATA.nodes.forEach(n=>byId[n.id]=n);
 function showDetail(id){const n=byId[id];if(!n)return;
- document.querySelectorAll('.node').forEach(el=>el.classList.toggle('selected',el.dataset.id===id));
+ document.querySelectorAll('.node').forEach(el=>{const on=el.dataset.id===id;el.classList.toggle('selected',on);el.setAttribute('aria-pressed',on?'true':'false');});
  let lines=[n.label+' ['+n.type+' / '+n.kind+']'];
  if(n.verdict)lines.push('Verdetto: '+n.verdict+(n.score!==null&&n.score!==undefined?' (punteggio '+n.score+')':''));
  (n.reasons||[]).forEach(r=>lines.push('- '+r));
@@ -184,19 +193,21 @@ function applyFilters(){const type=document.getElementById('filter-type').value;
  const visible=new Set();
  document.querySelectorAll('.node').forEach(el=>{const n=byId[el.dataset.id];
   const ok=(!type||n.type===type)&&(!query||n.label.toLowerCase().includes(query));
-  el.classList.toggle('dim',!ok);if(ok)visible.add(el.dataset.id);});
+  el.classList.toggle('dim',!ok);el.setAttribute('tabindex',ok?'0':'-1');el.setAttribute('aria-hidden',ok?'false':'true');if(ok)visible.add(el.dataset.id);});
+ document.getElementById('status').textContent=visible.size+' nodi visibili con i filtri correnti.';
  document.querySelectorAll('.edge').forEach(el=>{const ok=visible.has(el.dataset.source)&&visible.has(el.dataset.target)
   &&(!strength||el.dataset.strength===strength);el.classList.toggle('dim',!ok);});}
 ['filter-type','filter-strength','search'].forEach(id=>document.getElementById(id).addEventListener('input',applyFilters));
 """
 
 
-def render_html_report(model: Mapping[str, Any]) -> str:
+def render_html_report(model: Mapping[str, Any], lang: str = "it") -> str:
+    lang = normalize_lang(lang)
     """HTML completo autosufficiente dal modello grafo (offline)."""
 
     verdict = model.get("verdict") if isinstance(model.get("verdict"), Mapping) else {}
-    verdict_label = str(verdict.get("verdict") or "n/d")
-    color = _VERDICT_COLORS.get(verdict_label, "#5d6d7e")
+    raw_verdict = str(verdict.get("verdict") or "n/d")
+    color = _VERDICT_COLORS.get(raw_verdict, "#5d6d7e")
     types = sorted(
         {str(n.get("type")) for n in _values(model.get("nodes")) if isinstance(n, Mapping)}
     )
@@ -246,6 +257,10 @@ def render_html_report(model: Mapping[str, Any]) -> str:
     model_json = json.dumps(model, ensure_ascii=False, default=str).replace(
         "<", "\\u003c"
     )
+    headings = {k: (v if lang == "en" else k) for k, v in {"Finding": "Findings", "Dettaglio nodo": "Node detail", "Note e limiti": "Notes and limits", "Grafo target, entità e correlazioni": "Graph of targets, entities and correlations"}.items()}
+    skip_word = "Skip to content" if lang == "en" else "Salta al contenuto"
+    verdict_word = "Verdict" if lang == "en" else "Verdetto"
+    score_word = "score" if lang == "en" else "punteggio"
     meta_bits = [
         f"Tipo: {_esc(model.get('kind'))}",
         f"Generato: {_esc(model.get('generated_at'))}",
@@ -255,7 +270,7 @@ def render_html_report(model: Mapping[str, Any]) -> str:
     if model.get("analyst"):
         meta_bits.append(f"Analista: {_esc(model.get('analyst'))}")
     return f"""<!DOCTYPE html>
-<html lang="it">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -263,16 +278,17 @@ def render_html_report(model: Mapping[str, Any]) -> str:
 <style>{_CSS}</style>
 </head>
 <body>
-<main>
+<a class="skip" href="#contenuto">{skip_word}</a>
+<main id="contenuto" tabindex="-1">
 <h1>{_esc(model.get('title') or 'Rapporto osintr')}</h1>
 <p class="muted">{' · '.join(meta_bits)} · file unico offline, nessuna risorsa esterna</p>
-<section class="verdict" style="border-left-color:{color}">
-<strong>Verdetto: {_esc(verdict_label)}</strong>
-{f"(punteggio {_esc(verdict.get('score'))})" if verdict.get('score') is not None else ''}
+<section class="verdict" aria-label="Verdetto complessivo" style="border-left-color:{color}">
+<strong>{verdict_word}: {_esc(verdict_label(raw_verdict, lang))}</strong>
+{f"({score_word} {_esc(verdict.get('score'))})" if verdict.get('score') is not None else ''}
 <ul>{reasons}</ul>
 </section>
-<h2>Grafo target, entità e correlazioni</h2>
-<div class="controls">
+<h2>{headings["Grafo target, entità e correlazioni"]}</h2>
+<div class="controls" role="search" aria-label="Filtri grafo">
 <label>Tipo <select id="filter-type"><option value="">tutti</option>{type_options}</select></label>
 <label>Forza arco <select id="filter-strength"><option value="">tutte</option>
 <option value="strong">forte (strong)</option><option value="forte">forte</option>
@@ -284,23 +300,23 @@ def render_html_report(model: Mapping[str, Any]) -> str:
 <span><span class="dot" style="background:#2456a6"></span>target</span>
 <span><span class="dot" style="background:#5d6d7e"></span>entità</span>
 <span><span class="dot" style="background:#7d3c98"></span>identificatore condiviso</span>
-<span><span class="dot" style="background:#1e8e4f"></span>PULITO</span>
-<span><span class="dot" style="background:#c98a00"></span>DA VERIFICARE</span>
-<span><span class="dot" style="background:#d35400"></span>SOSPETTO</span>
-<span><span class="dot" style="background:#c0392b"></span>ALTO RISCHIO</span>
+<span><span class="dot" style="background:#1e8e4f"></span>{verdict_label("PULITO", lang)}</span>
+<span><span class="dot" style="background:#c98a00"></span>{verdict_label("DA VERIFICARE", lang)}</span>
+<span><span class="dot" style="background:#d35400"></span>{verdict_label("SOSPETTO", lang)}</span>
+<span><span class="dot" style="background:#c0392b"></span>{verdict_label("ALTO RISCHIO", lang)}</span>
 <span>linea continua viola = correlazione forte · tratteggiata = debole/provenienza</span>
 </div></section>
-<h2>Dettaglio nodo</h2>
-<section class="card"><div id="detail">Tocca un nodo del grafo per vedere tipo, verdetto, ragioni, provenienza e collegamenti.</div></section>
-<h2>Finding</h2>
-<section class="card"><table><thead><tr><th>Target</th><th>Codice</th><th>Severità</th><th>Punti</th><th>Dettaglio</th><th>Fonte</th></tr></thead>
+<h2>{headings["Dettaglio nodo"]}</h2>
+<section class="card"><p id="status" class="sr-only" role="status" aria-live="polite"></p><div id="detail" aria-live="polite">Tocca un nodo del grafo per vedere tipo, verdetto, ragioni, provenienza e collegamenti.</div></section>
+<h2>{headings["Finding"]}</h2>
+<section class="card"><table><caption>Finding registrati</caption><thead><tr><th scope="col">Target</th><th scope="col">Codice</th><th scope="col">Severità</th><th scope="col">Punti</th><th scope="col">Dettaglio</th><th scope="col">Fonte</th></tr></thead>
 <tbody>{findings_rows}</tbody></table></section>
 <h2>Timeline (solo date da evidenze)</h2>
-<section class="card"><table><thead><tr><th>Data</th><th>Evento</th><th>Target</th><th>Fonte</th><th>Confidenza</th></tr></thead>
+<section class="card"><table><caption>Eventi datati da evidenze</caption><thead><tr><th scope="col">Data</th><th scope="col">Evento</th><th scope="col">Target</th><th scope="col">Fonte</th><th scope="col">Confidenza</th></tr></thead>
 <tbody>{timeline_rows}</tbody></table></section>
 {ai_block}
 {f'<h2>Prove (bundle e hash)</h2><section class="card"><ul>{evidence_items}</ul></section>' if evidence_items else ''}
-<h2>Note e limiti</h2>
+<h2>{headings["Note e limiti"]}</h2>
 <section class="card"><ul>{notes}</ul></section>
 </main>
 <script type="application/json" id="model-data">{model_json}</script>

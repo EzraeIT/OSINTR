@@ -7,7 +7,7 @@ Nessuna chiave: crt.sh e' un servizio pubblico e gratuito. Due funzioni:
   come modulo autonomo con cache in memoria e limite di risultati);
 - ricerca per nome di organizzazione: i certificati la cui identita'
   contiene il nome cercato (utile per scoprire i domini di una societa'
-  dal nome legale, es. "LOTTERIA ESEMPIO LTDA").
+  dal nome legale, es. "QZX LOTTERIA LTDA").
 
 Limiti onesti: crt.sh risponde spesso 502/503 sotto carico (si riprova
 tre volte con pausa crescente); la ricerca per organizzazione e' una
@@ -19,8 +19,10 @@ wildcard vengono esclusi dai sottodomini elencati.
 
 from __future__ import annotations
 
+import copy
+import math
+import threading
 import time
-import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -64,15 +66,35 @@ class CrtShSource:
     def __post_init__(self) -> None:
         self._last_request: float = 0.0
         self._cache: dict[str, Any] = {}
+        self._lock = threading.RLock()
+        self._key_locks: dict[str, list[Any]] = {}
 
     # -- utilita' --------------------------------------------------------
     def _throttle(self) -> None:
-        wait = self.config.min_interval_seconds - (
-            time.monotonic() - self._last_request
-        )
+        try:
+            interval = float(self.config.min_interval_seconds or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            interval = 0.0
+        if not math.isfinite(interval) or interval <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            start = max(now, self._last_request + interval) if self._last_request else now
+            self._last_request = start
+            wait = start - now
         if wait > 0:
             time.sleep(wait)
-        self._last_request = time.monotonic()
+
+    def _cached_copy(self, key: str) -> Any:
+        with self._lock:
+            cached = self._cache.get(key)
+            return copy.deepcopy(cached) if cached is not None else None
+
+    def _store(self, key: str, data: Any) -> None:
+        with self._lock:
+            self._cache[key] = copy.deepcopy(data)
+            while len(self._cache) > 128:
+                self._cache.pop(next(iter(self._cache)), None)
 
     def _fetch(self, query: str) -> Any:
         """GET https://crt.sh/?q=<query>&output=json con retry su 5xx."""
@@ -115,7 +137,7 @@ class CrtShSource:
         domain = (domain or "").strip().lower()
         if not domain:
             return error_result(SOURCE_ID, "dominio non valido")
-        cached = self._cache.get(f"sub:{domain}")
+        cached = self._cached_copy(f"sub:{domain}")
         if cached is not None:
             return ok_result(SOURCE_ID, cached)
         try:
@@ -137,7 +159,7 @@ class CrtShSource:
                 "attivo o di proprieta' del titolare del dominio."
             ),
         }
-        self._cache[f"sub:{domain}"] = data
+        self._store(f"sub:{domain}", data)
         return ok_result(SOURCE_ID, data, raw=payload)
 
     def organization_search(self, name: str) -> SourceResult[dict[str, Any]]:
@@ -153,7 +175,7 @@ class CrtShSource:
         if not name:
             return error_result(SOURCE_ID_ORG, "nome organizzazione non valido")
         key = f"org:{name.lower()}"
-        cached = self._cache.get(key)
+        cached = self._cached_copy(key)
         if cached is not None:
             return ok_result(SOURCE_ID_ORG, cached)
         try:
@@ -189,7 +211,7 @@ class CrtShSource:
                 "un dominio a un'organizzazione."
             ),
         }
-        self._cache[key] = data
+        self._store(key, data)
         return ok_result(SOURCE_ID_ORG, data, raw=payload)
 
     def lookup(self, domain: str) -> SourceResult[dict[str, Any]]:

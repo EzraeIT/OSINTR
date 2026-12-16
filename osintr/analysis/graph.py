@@ -21,7 +21,7 @@ import math
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 __all__ = [
     "EvidenceGraph",
@@ -291,36 +291,97 @@ def correlation_score(
             "note": "Punteggio basato solo su evidenze nel grafo."}
 
 
+_ANTONYM_PAIRS = (
+    ({"attivo", "attiva", "operativo"}, {"cessato", "cessata", "inattivo", "inattiva", "chiuso", "chiusa", "sciolto"}),
+    ({"registrato", "registrata", "iscritto"}, {"cancellato", "cancellata", "radiato", "deregistrato"}),
+    ({"presente", "esiste", "esistente"}, {"assente", "inesistente"}),
+    ({"valido", "valida", "autorizzato", "autorizzata"}, {"invalido", "invalida", "non autorizzato", "revocato", "sospeso"}),
+    ({"online", "raggiungibile"}, {"offline", "irraggiungibile"}),
+    ({"stessa persona", "stesso soggetto"}, {"persona diversa", "soggetto diverso", "omonimo"}),
+    ({"aperto", "aperta"}, {"chiuso", "chiusa"}),
+)
+_NEGATION_TOKENS = {"non", "not", "nega", "negato", "contraddice", "falso", "falsa", "mai"}
+
+
+def _relation_tokens(relation: str) -> set[str]:
+    from .executive import _fold
+
+    return set(_fold(relation).split())
+
+
 def detect_contradictions(graph: EvidenceGraph) -> list[dict[str, Any]]:
-    """Contraddizioni: stesso paio di nodi con relazioni opposte/negate."""
+    """Contraddizioni: stesso paio di nodi, relazioni davvero opposte.
+
+    Serve negazione dello stesso concetto (possiede / non possiede) o
+    antonimi sullo stesso stato (attivo / cessato). Relazioni diverse
+    non correlate sullo stesso paio (fornisce + non possiede) non sono
+    una contraddizione.
+    """
+
     if not isinstance(graph, EvidenceGraph):
         raise ValueError("graph deve essere EvidenceGraph")
     by_pair: dict[frozenset, list[GraphEdge]] = defaultdict(list)
     for edge in graph.edges:
         by_pair[frozenset((edge.source, edge.target))].append(edge)
     contradictions: list[dict[str, Any]] = []
-    negations = ("non ", "not ", "nega", "contraddice", "falso")
     for pair, edges in by_pair.items():
-        relations = {e.relation.lower() for e in edges}
-        negated = any(any(n in r for n in negations) for r in relations)
-        plain = {r for r in relations if not any(n in r for n in negations)}
-        if negated and plain:
+        relations = sorted({e.relation.strip().lower() for e in edges if e.relation.strip()})
+        token_sets = [_relation_tokens(relation) for relation in relations]
+        issue = ""
+        for i, left in enumerate(token_sets):
+            for right in token_sets[i + 1:]:
+                left_neg = bool(left & _NEGATION_TOKENS)
+                right_neg = bool(right & _NEGATION_TOKENS)
+                shared = (left - _NEGATION_TOKENS) & (right - _NEGATION_TOKENS)
+                if left_neg != right_neg and shared:
+                    issue = "relazioni affermate e negate tra gli stessi nodi"
+                for positive, negative in _ANTONYM_PAIRS:
+                    left_folded = " ".join(sorted(left))
+                    right_folded = " ".join(sorted(right))
+                    def _hits(words: set[str], tokens: set[str], folded: str) -> bool:
+                        return any(
+                            (word in folded) if " " in word else (word in tokens)
+                            for word in words
+                        )
+                    if (_hits(positive, left, left_folded) and _hits(negative, right, right_folded)) or (
+                        _hits(negative, left, left_folded) and _hits(positive, right, right_folded)
+                    ):
+                        issue = "stati opposti dichiarati tra gli stessi nodi"
+                if issue:
+                    break
+            if issue:
+                break
+        if issue:
             contradictions.append({"nodes": sorted(pair),
-                                   "relations": sorted(relations),
-                                   "issue": "relazioni affermate e negate tra gli stessi nodi"})
+                                   "relations": relations,
+                                   "issue": issue})
     return contradictions
 
 
+def _independent_family_count(sources: Any) -> tuple[int, list[str]]:
+    from .executive import _NON_EVIDENCE_FAMILIES, source_families
+
+    families = source_families(list(sources or ())) - _NON_EVIDENCE_FAMILIES
+    return len(families), sorted(families)
+
+
 def check_independent_sources(graph: EvidenceGraph) -> dict[str, Any]:
-    """Verifica che ogni arco abbia fonti indipendenti (almeno 2 fonti distinte)."""
+    """Verifica che ogni arco abbia almeno 2 famiglie di fonti distinte.
+
+    Alias della stessa catena (RDAP/WHOIS, sito/homepage, stesso host
+    URL) contano una volta; input utente/report interno non corroborano.
+    """
+
     if not isinstance(graph, EvidenceGraph):
         raise ValueError("graph deve essere EvidenceGraph")
     weak: list[dict[str, Any]] = []
     for edge in graph.edges:
-        if len(set(edge.sources)) < 2:
+        count, families = _independent_family_count(edge.sources)
+        if count < 2:
             weak.append({"source": edge.source, "target": edge.target,
                          "relation": edge.relation,
-                         "source_count": len(set(edge.sources)),
+                         "source_count": count,
+                         "source_families": families,
                          "issue": "meno di 2 fonti indipendenti"})
     return {"total_edges": len(graph.edges), "weak_edges": weak,
             "weak_count": len(weak),
@@ -329,6 +390,7 @@ def check_independent_sources(graph: EvidenceGraph) -> dict[str, Any]:
 
 def validate_link_evidence(edge: GraphEdge) -> dict[str, Any]:
     """Valida l'evidenza di un arco: presenza, forza, fonti."""
+
     if not isinstance(edge, GraphEdge):
         raise ValueError("edge deve essere GraphEdge")
     issues: list[str] = []
@@ -338,9 +400,11 @@ def validate_link_evidence(edge: GraphEdge) -> dict[str, Any]:
         issues.append("nessuna fonte dichiarata")
     if edge.strength < 0.3:
         issues.append("forza bassa: arco debole")
+    count, families = _independent_family_count(edge.sources)
     return {"valid": not issues, "issues": issues,
-            "evidence_count": len(edge.evidence),
-            "source_count": len(set(edge.sources))}
+            "evidence_count": len(set(edge.evidence)),
+            "source_count": count,
+            "source_families": families}
 
 
 def false_positive_guard(

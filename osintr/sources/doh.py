@@ -2,10 +2,10 @@
 
 Problema risolto: su questa macchina il resolver DNS di sistema risolve
 OGNI host in indirizzi CGNAT 198.18.x.x (proxy di egresso). Quegli IP non
-sono gli indirizzi reali dei servizi: nella riscansione di banca-esempio.com.br
+sono gli indirizzi reali dei servizi: nella riscansione di qzxbank.com.br
 l'analisi AI li ha trattati come infrastruttura reale ("25 domini su IP
 sequenziali" = presunta rete coordinata), una conclusione FALSA — erano
-IP del proxy. L'IP reale di banca-esempio.com.br e' 93.184.216.34 (Wix).
+IP del proxy. L'IP reale di qzxbank.com.br e' 93.184.216.34 (Wix).
 
 Regole di questo modulo:
 - MAI fidarsi del DNS di sistema: la risoluzione avviene solo via HTTPS
@@ -26,7 +26,7 @@ Regole di questo modulo:
 Uso tipico (nello scanner, via ``HttpClientAdapter`` con proxy)::
 
     from osintr.sources.doh import resolve_doh
-    result = resolve_doh("banca-esempio.com.br", "A", http=http)
+    result = resolve_doh("qzxbank.com.br", "A", http=http)
     result.addresses  # ['93.184.216.34'] — mai 198.18.x.x
 
 Il client HTTP usa questo modulo come fallback automatico: quando il DNS
@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import ipaddress
 import re
-import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -62,10 +61,10 @@ DOH_PROVIDERS: tuple[tuple[str, str], ...] = (
 )
 
 #: Tipi di record supportati (codici numerici DNS).
-DOH_RECORD_TYPES: Mapping[str, int] = {"A": 1, "AAAA": 28, "MX": 15, "TXT": 16, "NS": 2, "CNAME": 5}
+DOH_RECORD_TYPES: Mapping[str, int] = {"A": 1, "AAAA": 28, "MX": 15, "TXT": 16, "NS": 2, "CNAME": 5, "SOA": 6, "DS": 43, "DNSKEY": 48, "CAA": 257}
 
 _DOMAIN_RE = re.compile(
-    r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
+    r"^(?!-)[A-Za-z0-9_-]{1,63}(?<!-)"
     r"(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\.[A-Za-z]{2,}$"
 )
 
@@ -95,6 +94,9 @@ class DohResult:
     dettaglio_tecnico: str = ""
     #: True per NXDOMAIN/nessun record: risposta definitiva, non guasto rete.
     definitive: bool = False
+    #: True quando il resolver ha risposto in modo definitivo che il
+    #: record non esiste (NXDOMAIN o nessuna Answer): assenza, non guasto.
+    no_record: bool = False
 
     @property
     def ok(self) -> bool:
@@ -149,8 +151,15 @@ def _split_answers(payload: Mapping[str, Any], record_type: str) -> tuple[list[s
             continue
         if entry.get("type") != wanted:
             continue
-        value = str(entry.get("data", "")).strip().strip('"')
+        value = str(entry.get("data", "")).strip()
+        if record_type == "TXT":
+            # Chunk TXT DoH: '"parte1" "parte2"' = un unico record.
+            value = value.replace('" "', "").strip('"')
         if not value:
+            continue
+        if record_type not in ("A", "AAAA", "CNAME"):
+            if value not in ok:
+                ok.append(value)
             continue
         if record_type == "CNAME":
             host = value.rstrip(".").lower()
@@ -239,6 +248,7 @@ def _doh_request(
             ),
             dettaglio_tecnico=f"DoH Status={dns_status}",
             definitive=(int(dns_status) == 3),
+            no_record=(int(dns_status) == 3),
         )
     addresses, non_verificabili = _split_answers(payload, record_type)
     if not addresses:
@@ -265,6 +275,7 @@ def _doh_request(
                 f"{domain} ({provider_name})."
             ),
             definitive=True,
+            no_record=True,
         )
     return DohResult(
         domain,
@@ -299,7 +310,7 @@ def resolve_doh(
         )
     tipo = str(record_type or "A").upper()
     if tipo not in DOH_RECORD_TYPES:
-        return DohResult(cleaned, tipo, error=f"tipo di record non supportato: {tipo!r} (supportati: A, AAAA, MX, TXT, NS, CNAME)")
+        return DohResult(cleaned, tipo, error=f"tipo di record non supportato: {tipo!r} (supportati: A, AAAA, MX, TXT, NS, CNAME, SOA, DS, DNSKEY, CAA)")
     if http is None:
         from .http_client import HttpClientAdapter
 
@@ -321,7 +332,7 @@ def resolve_doh(
         # NXDOMAIN o "solo non verificabili" sono risposte definitive del
         # resolver: inutile provare l'altro provider. Errori di rete/HTTP
         # invece giustificano il passaggio alla riserva.
-        if "inesistente (NXDOMAIN)" in result.error or "solo indirizzi" in result.error:
+        if result.no_record or "solo indirizzi" in result.error:
             return result
     if last is not None:
         return last

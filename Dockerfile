@@ -5,7 +5,7 @@ LABEL org.opencontainers.image.title="osintr" \
       org.opencontainers.image.licenses="MIT"
 
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY osintr ./osintr
 RUN pip install --no-cache-dir . \
     && useradd --create-home osintr

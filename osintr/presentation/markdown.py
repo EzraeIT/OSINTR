@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..analysis.company_people import (
+    company_people_from_registry,
+    company_people_from_report,
+)
 from ..analysis.verdict import compute_verdict
 
 
@@ -18,6 +22,22 @@ def _md_kv(label, value):
     if isinstance(value, dict):
         return None
     return f"- **{label}**: {value}"
+
+
+def _company_people_labels(data: dict[str, Any]) -> list[str]:
+    labels = []
+    for person in company_people_from_report(data):
+        label = person["name"]
+        details = [person.get("role_raw") or person.get("role_label")]
+        if person.get("joined_on"):
+            details.append(f"dal {person['joined_on']}")
+        if person.get("left_on"):
+            details.append(f"al {person['left_on']}")
+        details = [str(item) for item in details if item]
+        if details:
+            label += f" ({'; '.join(details)})"
+        labels.append(label)
+    return labels
 
 
 def generate_markdown_report(data: dict[str, Any]) -> str:
@@ -84,12 +104,17 @@ def generate_markdown_report(data: dict[str, Any]) -> str:
                 lines.append(f"### CNPJ {cnpj_num}")
                 lines.append(_md_kv("Ragione sociale", reg.get("razao_social")))
                 lines.append(_md_kv("Situazione", reg.get("situacao_cadastral")))
-                admins = [
-                    s.get("nome")
-                    for s in reg.get("socios", [])
-                    if "administrador" in (s.get("qualificacao") or "").lower()
-                ]
-                lines.append(_md_kv("Amministratori", admins))
+                people = company_people_from_registry(reg)
+                lines.append(_md_kv(
+                    "Soci/amministratori",
+                    [
+                        person["name"] + (
+                            f" ({person['role_label']})"
+                            if person.get("role_label") else ""
+                        )
+                        for person in people
+                    ],
+                ))
             lines.append("")
 
         sim = data.get("similar_domains", {})
@@ -150,13 +175,13 @@ def generate_markdown_report(data: dict[str, Any]) -> str:
             lines.append(
                 _md_kv("Situazione", cr.get("situacao_cadastral") or cr.get("valid"))
             )
-            admins = [
-                s.get("nome")
-                for s in cr.get("socios", [])
-                if "administrador" in (s.get("qualificacao") or "").lower()
-            ]
-            if admins:
-                lines.append(_md_kv("Amministratori", admins))
+            people = _company_people_labels(data)
+            if people:
+                lines.append(_md_kv("Soci/amministratori", people))
+                lines.append(
+                    "- *Presente nel registro alla data/fonte della scheda; "
+                    "stesso nominativo non prova stessa persona fisica.*"
+                )
             lines.append("")
 
     # sintesi AI, se presente, sempre in fondo

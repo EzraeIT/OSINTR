@@ -27,16 +27,13 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from ..ports.http import HttpClient
-from ..providers.errors import translate_provider_error
 from ._common import (
     SourceResult,
     error_result,
-    get_response,
     http_failure,
     ok_result,
     parse_json,
     post_bytes,
-    response_status,
     skipped_result,
 )
 from .virustotal import detect_target_kind

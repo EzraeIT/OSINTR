@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 import urllib.parse
 from typing import Any, Mapping
 
@@ -23,6 +24,7 @@ from ..analysis.concurrency import map_ordered
 from ..ports.http import HttpClient
 from ._common import (
     SourceResult,
+    degraded_result,
     error_result,
     get_response,
     ok_result,
@@ -45,6 +47,56 @@ SENSITIVE_RE = re.compile(
 )
 
 
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?:token|secret|password|passwd|api[_-]?key|auth|session|cookie|"
+    r"signature|sig|key|code|otp)", re.I
+)
+
+
+def _valid_date(value: Any) -> str:
+    text = str(value or "").strip()[:10]
+    try:
+        parsed = datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return ""
+    if parsed > (datetime.now(timezone.utc) + timedelta(days=1)).date():
+        return ""
+    if parsed.year < 1990:
+        return ""
+    return parsed.isoformat()
+
+
+def _normalize_url(url: str, domain: str) -> str:
+    """Normalizza senza fondere path/query case-sensitive diversi."""
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return ""
+    host = parsed.hostname.lower().rstrip(".")
+    wanted = domain.lower().rstrip(".")
+    if host != wanted and not host.endswith("." + wanted):
+        return ""
+    try:
+        host = host.encode("idna").decode("ascii")
+        port = parsed.port
+    except (UnicodeError, ValueError):
+        return ""
+    scheme = parsed.scheme.lower()
+    if (scheme, port) in {("http", 80), ("https", 443)}:
+        port = None
+    netloc = host + (f":{port}" if port else "")
+    path = parsed.path or "/"
+    # Solo slash finale non-root resta significativo: /login != /login/
+    # su alcuni server. Dot-segment evidenti risolti senza toccare case.
+    path = urllib.parse.urljoin("/", path)
+    query_pairs = []
+    for key, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
+        if _SENSITIVE_QUERY_RE.search(key):
+            value = "REDATTO"
+        query_pairs.append((key, value))
+    query = urllib.parse.urlencode(sorted(query_pairs), doseq=True)
+    return urllib.parse.urlunsplit((scheme, netloc, path, query, ""))
+
+
 def _entry(
     url: str,
     source: str,
@@ -54,44 +106,83 @@ def _entry(
     status: str = "",
     mime: str = "",
 ) -> dict[str, Any]:
+    first = _valid_date(first_seen)
+    last = _valid_date(last_seen) or first
+    if first and last and last < first:
+        first, last = last, first
     return {
         "url": url,
         "sources": [source],
-        "first_seen": first_seen,
-        "last_seen": last_seen or first_seen,
-        "status": status,
-        "mime": mime,
+        "first_seen": first,
+        "last_seen": last,
+        "status": str(status or ""),
+        "mime": str(mime or ""),
+        "observations": [
+            {
+                "source": source,
+                "first_seen": first,
+                "last_seen": last,
+                "status": str(status or ""),
+                "mime": str(mime or ""),
+            }
+        ],
         "interesting": bool(INTERESTING_RE.search(url)),
         "sensitive_path": bool(SENSITIVE_RE.search(url)),
     }
 
 
-def _merge(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _merge(
+    entries: list[dict[str, Any]], domain: str = ""
+) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     for entry in entries:
-        url = str(entry["url"]).strip()
-        if not url.startswith(("http://", "https://")):
+        raw_url = str(entry.get("url") or "").strip()
+        url = _normalize_url(raw_url, domain) if domain else raw_url
+        if not url:
             continue
-        key = url.rstrip("/").lower()
-        current = merged.get(key)
+        entry = dict(entry)
+        entry["url"] = url
+        entry["interesting"] = bool(INTERESTING_RE.search(url))
+        entry["sensitive_path"] = bool(SENSITIVE_RE.search(url))
+        current = merged.get(url)
         if current is None:
-            merged[key] = entry
+            merged[url] = entry
             continue
         for source in entry["sources"]:
             if source not in current["sources"]:
                 current["sources"].append(source)
-        for field in ("first_seen",):
-            if entry[field] and (not current[field] or entry[field] < current[field]):
-                current[field] = entry[field]
-        if entry["last_seen"] and entry["last_seen"] > current["last_seen"]:
-            current["last_seen"] = entry["last_seen"]
-        current["status"] = current["status"] or entry["status"]
-        current["mime"] = current["mime"] or entry["mime"]
-    ordered = sorted(
+        current["observations"].extend(entry.get("observations") or [])
+        observations = current["observations"]
+        first_values = [o["first_seen"] for o in observations if o.get("first_seen")]
+        last_values = [o["last_seen"] for o in observations if o.get("last_seen")]
+        current["first_seen"] = min(first_values) if first_values else ""
+        current["last_seen"] = max(last_values) if last_values else ""
+        # Status/mime dell'osservazione piu' recente che li dichiara,
+        # non il primo valore incontrato.
+        dated = sorted(
+            observations,
+            key=lambda o: o.get("last_seen") or o.get("first_seen") or "",
+        )
+        for field in ("status", "mime"):
+            values = [o[field] for o in dated if o.get(field)]
+            current[field] = values[-1] if values else ""
+        current["interesting"] = bool(INTERESTING_RE.search(url))
+        current["sensitive_path"] = bool(SENSITIVE_RE.search(url))
+    for entry in merged.values():
+        entry["sources"] = sorted(set(entry["sources"]))
+        # Osservazioni duplicate identiche una volta sola.
+        unique = []
+        seen = set()
+        for observation in entry["observations"]:
+            key = tuple(sorted(observation.items()))
+            if key not in seen:
+                seen.add(key)
+                unique.append(observation)
+        entry["observations"] = unique
+    return sorted(
         merged.values(),
         key=lambda e: (not e["sensitive_path"], not e["interesting"], e["url"]),
     )
-    return ordered[:MAX_URLS]
 
 
 def _wayback(http: HttpClient, domain: str) -> tuple[list[dict[str, Any]], str]:
@@ -270,21 +361,44 @@ def historical_urls(
         entries.extend(found)
         if note:
             notes.append(note)
-    merged = _merge(entries)
+    all_merged = _merge(entries, domain)
+    merged = all_merged[:MAX_URLS]
+    interesting = [e for e in all_merged if e["interesting"]]
+    sensitive = [e for e in all_merged if e["sensitive_path"]]
     payload: dict[str, Any] = {
         "count": len(merged),
+        "total_found": len(all_merged),
+        "truncated": len(all_merged) > MAX_URLS,
         "urls": merged,
-        "interesting": [e for e in merged if e["interesting"]][:50],
-        "sensitive_paths": [e for e in merged if e["sensitive_path"]][:20],
+        "interesting": interesting[:50],
+        "interesting_total": len(interesting),
+        "interesting_truncated": len(interesting) > 50,
+        "sensitive_paths": sensitive[:20],
+        "sensitive_total": len(sensitive),
+        "sensitive_truncated": len(sensitive) > 20,
         "sources_notes": notes,
+        "coverage": (
+            "partial"
+            if any("saltato: nessuna chiave" not in note for note in notes)
+            else "complete_without_optional"
+        ),
         "_note": (
             "Solo metadati URL da archivi pubblici, nessun contenuto "
             "scaricato. Un URL storico da solo non e' rischio: contano "
-            "i percorsi sensibili e le pagine rilevanti sparite."
+            "i percorsi sensibili e le pagine rilevanti sparite. "
+            "Date first/last sono osservazioni delle fonti campionate, "
+            "non nascita/scomparsa provate dell'URL."
         ),
     }
     if not merged and notes:
         return error_result(source_id, "; ".join(notes[:3]), data=payload)
+    failures = [n for n in notes if "saltato: nessuna chiave" not in n]
+    if failures:
+        return degraded_result(
+            source_id,
+            "URL storici copertura parziale: " + "; ".join(failures[:3]),
+            data=payload,
+        )
     return ok_result(source_id, payload)
 
 

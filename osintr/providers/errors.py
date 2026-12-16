@@ -319,7 +319,7 @@ def translate_provider_error(
     code = int(status or 0)
 
     # --- Casi specifici per provider (hanno priorita' sullo status) --------
-    # Censys: la risposta 403 della scansione ESEMPIO ("Censys Legacy Search was
+    # Censys: la risposta 403 della scansione QZX ("Censys Legacy Search was
     # decommissioned on September 30, 2026") arriva dall'endpoint Search v2
     # perche' il token/account e' legacy: il vecchio token non funziona piu'
     # su questo endpoint. Il rimedio e' rigenerare il token sulla nuova

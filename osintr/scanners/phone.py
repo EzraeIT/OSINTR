@@ -38,6 +38,21 @@ class PhoneScanner:
             "e164_format": f"+{digits}" if number.strip().startswith("+") else None,
         }
         errors: list[dict[str, Any]] = []
+        # Validazione stdlib sempre, anche con phonenumbers: confronto
+        # indipendente e fallback se la libreria dice invalido.
+        stdlib_validation: dict[str, Any]
+        try:
+            parsed_std = parse_phone_number(number)
+            stdlib_validation = {
+                **parsed_std.to_dict(),
+                **phone_metadata(parsed_std).to_dict(),
+                **analyze_number_type(parsed_std),
+                "method": "validazione stdlib E.164 (tabella prefissi parziale, nessuna verifica di rete)",
+            }
+            stdlib_status = {"status": "ok"}
+        except ValueError as exc:
+            stdlib_validation = {"error": str(exc)}
+            stdlib_status = {"status": "error", "error": str(exc)}
         if "error" in analysis:
             # Library missing or number not parseable: keep local metadata, but
             # surface the failure instead of presenting it as a clean analysis.
@@ -46,27 +61,19 @@ class PhoneScanner:
                 "phone_analysis": {"status": "error", "error": analysis["error"]}
             }
             errors.append({"source": "phone_analysis", "message": analysis["error"]})
-            # Fallback senza dipendenze: la validazione stdlib (E.164,
-            # metadati tecnici, tipo di linea per IT/ES/BR) non richiede
-            # 'phonenumbers' e resta disponibile quando la libreria manca.
-            try:
-                parsed = parse_phone_number(number)
-                data["phone_validation"] = {
-                    **parsed.to_dict(),
-                    **phone_metadata(parsed).to_dict(),
-                    **analyze_number_type(parsed),
-                    "method": (
-                        "validazione stdlib (phonenumbers non disponibile: "
-                        "nessuna verifica di validità sulla rete)"
-                    ),
-                }
-                statuses["phone_validation"] = {"status": "ok"}
-            except ValueError as exc:
-                data["phone_validation"] = {"error": str(exc)}
-                statuses["phone_validation"] = {"status": "error", "error": str(exc)}
+            data["phone_validation"] = stdlib_validation
+            statuses["phone_validation"] = stdlib_status
+            if stdlib_status["status"] == "error":
+                errors.append({"source": "phone_validation", "message": stdlib_status["error"]})
         else:
-            data = {"phone_analysis": analysis}
-            statuses = {"phone_analysis": {"status": "ok"}}
+            if analysis.get("valid") is False:
+                analysis = {**analysis, "_note": "phonenumbers: numero possibile ma non valido secondo il piano di numerazione: non trattarlo come utenza reale"}
+            data = {"phone_analysis": analysis, "phone_validation": stdlib_validation}
+            statuses = {"phone_analysis": {"status": "ok"}, "phone_validation": stdlib_status}
+            if stdlib_status["status"] == "error":
+                # Tabella stdlib parziale: un prefisso fuori tabella non
+                # e' un errore del numero se phonenumbers lo valida.
+                statuses["phone_validation"] = {"status": "skipped", "reason": stdlib_status["error"] + " (tabella stdlib parziale)"}
         raw_sources: dict[str, Any] = {}
         findings: list[dict[str, Any]] = []
         collect_web_sources(

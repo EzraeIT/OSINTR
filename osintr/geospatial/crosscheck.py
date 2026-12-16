@@ -62,7 +62,7 @@ def _parse_offset(value: str) -> float | None:
         sign = 1 if match.group(1) == "+" else -1
         hours = int(match.group(2))
         minutes = int(match.group(3) or 0)
-        if hours > 14 or minutes >= 60:
+        if hours > 14 or minutes >= 60 or (hours == 14 and minutes):
             return None
         return sign * (hours + minutes / 60.0)
     return None
@@ -164,6 +164,8 @@ def crosscheck_event(
 
     # --- lingua ------------------------------------------------------------
     language = event.get("language", event.get("lingua"))
+    if isinstance(language, str):
+        language = {"italiano": "it", "inglese": "en", "english": "en", "espanol": "es", "español": "es", "portugues": "pt", "português": "pt", "francais": "fr", "français": "fr", "deutsch": "de"}.get(language.strip().lower(), language)
     expected_lang = getattr(city_info, "language", "") or ""
     if (
         isinstance(language, str)
@@ -196,14 +198,14 @@ def crosscheck_event(
             isinstance(value, str)
             and value.strip()
             and expected_country
-            and value.strip().upper() != expected_country.upper()
+            and ("GB" if value.strip().upper() == "UK" else value.strip().upper()) != expected_country.upper()
         ):
             findings.append(
                 CrossCheckFinding(
                     check="paese",
                     severity="media",
                     detail=(
-                        f"Il {label} ({value.strip().upper()}) non coincide "
+                        f"Il {label} ({'GB' if value.strip().upper() == 'UK' else value.strip().upper()}) non coincide "
                         f"con il paese di {city_info.name} ({expected_country}). "
                         "Indizio di incoerenza, non prova: l'IP può passare "
                         "da VPN o da un'uscita in un altro paese."

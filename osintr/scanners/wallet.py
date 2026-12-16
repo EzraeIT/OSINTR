@@ -46,8 +46,10 @@ class WalletScanner:
             elif family == "btc":
                 # mempool.space: saldo + transazioni recenti (senza chiave).
                 explorer_result = infra.bitcoin(target.normalized)
-            elif family in ("evm", "eth", ""):
+            elif family in ("evm", "eth"):
                 explorer_result = infra.bscscan(target.normalized)
+            # xrp/xlm/ltc/doge/sol: snapshot pubblico gia' raccolto,
+            # nessun explorer con chiave applicabile (mai BscScan a vuoto).
         if explorer_result is not None:
             statuses[explorer_result.source_id] = explorer_result.status.to_dict()
             if explorer_result.data is not None:

@@ -26,7 +26,6 @@ richiede rasterio/GDAL e un link COG (da STAC/Planetary Computer).
 from __future__ import annotations
 
 import http.client
-import json
 import os
 import ssl
 import urllib.parse
@@ -42,9 +41,9 @@ from ..sources._common import (
     ok_result,
     parse_json,
     post_bytes,
-    skipped_result,
 )
 from ..sources.http_client import (
+    _PinnedHTTPConnection,
     _PinnedHTTPSConnection,
     _public_ip,
     _resolve_public,
@@ -276,6 +275,8 @@ def _stream_download(
     total = 0
     for _hop in range(MAX_REDIRECTS + 1):
         parsed, host, port = _url_parts(current)
+        if parsed.scheme != "https":
+            raise _DownloadError("download interrotto: redirect non HTTPS rifiutato")
         if host.lower() not in DOWNLOAD_HOSTS:
             raise _DownloadError(
                 f"download interrotto: redirect verso host non consentito ({host})"
@@ -287,6 +288,8 @@ def _stream_download(
             )
             req_headers = {"User-Agent": "osintr/1.0"}
             req_headers.update(headers or {})
+            if host.lower() != urllib.parse.urlsplit(url).hostname:
+                req_headers = {k: v for k, v in req_headers.items() if k.lower() not in {"authorization", "cookie", "x-api-key", "api-key"}}
             if getattr(http, "proxy_enabled", False) and is_proxy_allowed_host(host):
                 # Via proxy: la request-target e' il percorso (tunnel CONNECT).
                 connection.request("GET", path, headers=req_headers)
@@ -354,7 +357,7 @@ def _open_connection(url: str, parsed: Any, host: str, port: int, http: HttpClie
             context = ssl.create_default_context()
             if parsed.scheme == "https":
                 return _PinnedHTTPSConnection(host, port, ip, timeout, context)
-            return http.client.HTTPConnection(host, port, timeout=timeout)
+            return _PinnedHTTPConnection(host, port, ip, timeout)
         except Exception as exc:  # noqa: BLE001 - prova l'IP successivo
             last_error = exc
             continue

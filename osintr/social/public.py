@@ -14,7 +14,6 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
 from difflib import SequenceMatcher
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlparse
@@ -264,52 +263,102 @@ def detect_brand_impersonation(
 ) -> dict[str, Any]:
     """Confronta un profilo pubblico candidato con un brand noto fornito.
 
-    Segnala somiglianze di nome/handle e domini non ufficiali. Il
-    risultato e' un indicatore di rischio, non una prova di
-    impersonificazione: richiede verifica umana.
+    Handle ufficiale esatto non e' impersonificazione per il solo fatto
+    di essere identico: senza dominio/claim in conflitto il rischio e'
+    basso. Varianti separator/visualmente simili restano da verificare.
+    Il risultato e' un indicatore, non una prova.
     """
+    from ..analysis.social_match import compare_handles, normalize_handle
+
     candidate = _require_mapping(candidate, "candidate")
     if not isinstance(brand, BrandProfile):
         raise ValueError("brand deve essere un BrandProfile")
     name = _require_text(candidate.get("display_name") or candidate.get("name"), "display_name")
     handle = _require_text(candidate.get("handle"), "handle")
     name_sim = _similarity(name, brand.name)
-    handle_sim = max(
-        (_similarity(handle.lstrip("@"), h.lstrip("@")) for h in brand.official_handles),
-        default=0.0,
+    comparisons = [
+        compare_handles(official, handle) for official in brand.official_handles
+    ]
+    best = max(comparisons, key=lambda item: item["similarity"], default=None)
+    handle_sim = float(best["similarity"]) if best else 0.0
+    relation = str(best["relation"]) if best else "non_confrontabile"
+    exact_official = relation == "esatto"
+
+    # ``url`` puo' essere URL del profilo social: il suo host e' la
+    # piattaforma, non il sito collegato. Solo website/linked_url o un
+    # url fuori dalle piattaforme note conta come dominio collegato.
+    raw_url = str(
+        candidate.get("website") or candidate.get("linked_url")
+        or candidate.get("external_url") or candidate.get("url") or ""
     )
-    url = str(candidate.get("url") or "")
-    domain = urlparse(url).netloc.lower() if url else ""
+    parsed = urlparse(raw_url) if raw_url else None
+    domain = (parsed.hostname or "").lower().removeprefix("www.") if parsed else ""
+    platform_hosts = {
+        "facebook.com", "github.com", "instagram.com", "linkedin.com",
+        "reddit.com", "t.me", "tiktok.com", "twitter.com", "x.com",
+        "youtube.com",
+    }
+    if domain in platform_hosts or any(domain.endswith("." + host) for host in platform_hosts):
+        domain = ""
+    official_domains = {
+        str(value).strip().lower().removeprefix("www.").split("/", 1)[0].split(":", 1)[0]
+        for value in brand.official_domains if str(value).strip()
+    }
     domain_official = bool(domain) and any(
-        domain == d.lower() or domain.endswith("." + d.lower())
-        for d in brand.official_domains
+        domain == official or domain.endswith("." + official)
+        for official in official_domains
     )
+    claims_official = bool(candidate.get("claims_official"))
+
     signals: list[str] = []
-    if name_sim >= 0.85:
-        signals.append("nome molto simile al brand")
-    if handle_sim >= 0.85:
-        signals.append("handle molto simile a un handle ufficiale")
-    if handle_sim >= 0.6 and handle.lstrip("@").lower() not in {
-        h.lstrip("@").lower() for h in brand.official_handles
-    }:
+    if exact_official:
+        signals.append("handle ufficiale esatto")
+    elif relation in {"variante_separatori", "somiglianza_visiva", "simile"}:
         signals.append("handle simile ma non ufficiale")
+    if name_sim >= 0.85 and not exact_official:
+        signals.append("nome molto simile al brand")
     if domain and not domain_official:
         signals.append("dominio collegato non ufficiale")
-    if candidate.get("claims_official"):
+    if claims_official and not exact_official:
         signals.append("dichiara di essere ufficiale senza riscontro")
-    score = round(min(1.0, 0.5 * name_sim + 0.5 * handle_sim + (0.2 if domain and not domain_official else 0.0)), 3)
-    risk = "alto" if score >= 0.8 and signals else "medio" if score >= 0.55 else "basso"
+    elif claims_official and exact_official and domain and not domain_official:
+        signals.append("dichiara ufficialita' ma collega un dominio non ufficiale")
+
+    if exact_official and not (domain and not domain_official):
+        score = 0.05
+        risk = "basso"
+        verdict = "coerente con handle ufficiale fornito; identita' non attribuita automaticamente"
+    elif exact_official:
+        score = 0.82 if claims_official else 0.58
+        risk = "alto" if claims_official else "medio"
+        verdict = "da verificare: handle ufficiale ma dominio collegato in conflitto"
+    else:
+        score = round(min(
+            1.0,
+            0.42 * name_sim + 0.48 * handle_sim
+            + (0.18 if domain and not domain_official else 0.0)
+            + (0.12 if claims_official else 0.0),
+        ), 3)
+        risk = "alto" if score >= 0.8 and signals else "medio" if score >= 0.55 else "basso"
+        verdict = (
+            "da verificare: possibile impersonificazione"
+            if risk == "alto" else "nessun segnale forte"
+        )
     return {
         "candidate_handle": handle,
+        "normalized_handle": normalize_handle(handle),
         "brand": brand.name,
         "name_similarity": round(name_sim, 3),
         "handle_similarity": round(handle_sim, 3),
+        "handle_relation": relation,
+        "exact_official_handle": exact_official,
         "domain": domain or None,
         "domain_official": domain_official,
         "signals": signals,
-        "score": score,
+        "score": round(float(score), 3),
         "risk": risk,
-        "verdict": "da verificare: possibile impersonificazione" if risk == "alto" else "nessun segnale forte",
+        "verdict": verdict,
+        "identity_assertion": False,
     }
 
 

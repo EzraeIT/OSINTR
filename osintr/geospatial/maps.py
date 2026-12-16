@@ -15,6 +15,7 @@ from __future__ import annotations
 import html
 import math
 import re
+from urllib.parse import parse_qsl, urlparse
 from dataclasses import dataclass, field
 
 from .coordinates import BoundingBox, Coordinate, bounding_box
@@ -39,14 +40,23 @@ class MapPoint:
 def _project(points: list[Coordinate], width: int, height: int,
              padding: int = 40) -> tuple[list[tuple[float, float]], BoundingBox]:
     box = bounding_box(points)
-    span_lon = max(box.max_longitude - box.min_longitude, 1e-9)
-    span_lat = max(box.max_latitude - box.min_latitude, 1e-9)
-    scale = min((width - 2 * padding) / span_lon, (height - 2 * padding) / span_lat)
+    padding = max(8, min(padding, width // 4, height // 4))
+    span_lon = box.longitude_span_degrees
+    span_lat = box.max_latitude - box.min_latitude
+    # Scala uniforme; span nullo centrato invece che ancorato all'angolo.
+    scales = []
+    if span_lon > 0:
+        scales.append((width - 2 * padding) / span_lon)
+    if span_lat > 0:
+        scales.append((height - 2 * padding) / span_lat)
+    scale = min(scales) if scales else 1.0
+    drawn_w, drawn_h = span_lon * scale, span_lat * scale
+    origin_x, origin_y = (width - drawn_w) / 2, (height - drawn_h) / 2
     projected: list[tuple[float, float]] = []
     for point in points:
-        x = padding + (point.longitude - box.min_longitude) * scale
-        # In SVG y cresce verso il basso: latitudine alta in alto.
-        y = padding + (box.max_latitude - point.latitude) * scale
+        lon_offset = (point.longitude - box.min_longitude) % 360.0
+        x = origin_x + lon_offset * scale
+        y = origin_y + (box.max_latitude - point.latitude) * scale
         projected.append((x, y))
     return projected, box
 
@@ -56,13 +66,13 @@ def render_svg_map(points: list[MapPoint], *, width: int = 800, height: int = 60
     """Restituisce un SVG statico con i punti proiettati su una griglia."""
     if not points:
         raise ValueError("nessun punto da disegnare")
-    if width <= 0 or height <= 0:
-        raise ValueError("width/height devono essere positivi")
+    if isinstance(width, bool) or isinstance(height, bool) or not isinstance(width, int) or not isinstance(height, int) or not 120 <= width <= 4000 or not 120 <= height <= 4000:
+        raise ValueError("width/height devono essere interi tra 120 e 4000")
     coords = [p.coordinate for p in points]
     projected, box = _project(coords, width, height)
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}">',
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(str(title), quote=True)}">',
         f'<rect width="{width}" height="{height}" fill="#eef2f7"/>',
         f'<text x="16" y="28" font-family="sans-serif" font-size="18">{html.escape(title)}</text>',
     ]
@@ -140,7 +150,7 @@ class TileRef:
     y: int
 
     def __post_init__(self) -> None:
-        if not 0 <= self.zoom <= _MAX_TILE_ZOOM:
+        if isinstance(self.zoom, bool) or isinstance(self.x, bool) or isinstance(self.y, bool) or not all(isinstance(v, int) for v in (self.zoom, self.x, self.y)) or not 0 <= self.zoom <= _MAX_TILE_ZOOM:
             raise ValueError(f"zoom fuori intervallo 0..{_MAX_TILE_ZOOM}: {self.zoom}")
         limit = 2 ** self.zoom
         if not 0 <= self.x < limit:
@@ -153,14 +163,22 @@ class TileRef:
 
 
 def validate_tile_url(url: str) -> bool:
-    """Valida la forma di un URL di tile: solo HTTPS, senza credenziali.
-
-    Non scarica nulla e non verifica che la tile esista: controlla solo
-    che l'URL sia ben formato e non contenga userinfo o schemi insicuri.
-    """
-    if not isinstance(url, str) or not url.startswith("https://"):
+    """Valida forma URL tile HTTPS, senza credenziali o segreti in query."""
+    if not isinstance(url, str) or len(url) > 2048 or any(ord(c) < 32 for c in url):
         return False
-    if "@" in url.split("://", 1)[1].split("/", 1)[0]:
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return False
+    if "_" in parsed.hostname or ".." in parsed.hostname or parsed.hostname.startswith((".", "-")):
+        return False
+    if port is not None and not 1 <= port <= 65535:
+        return False
+    secret_keys = {"api_key", "apikey", "key", "token", "access_token", "secret", "password"}
+    if any(key.lower() in secret_keys for key, _ in parse_qsl(parsed.query, keep_blank_values=True)):
         return False
     return bool(_TILE_URL_RE.fullmatch(url))
 
@@ -172,18 +190,21 @@ def tile_url(template: str, tile: TileRef) -> str:
     """
     if not validate_tile_url(template.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0")):
         raise ValueError(f"template URL tile non valido: {template!r}")
-    if "{z}" not in template or "{x}" not in template or "{y}" not in template:
-        raise ValueError("il template deve contenere {z}, {x} e {y}")
+    if any(template.count(token) != 1 for token in ("{z}", "{x}", "{y}")):
+        raise ValueError("il template deve contenere una volta {z}, {x} e {y}")
+    parsed = urlparse(template.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0"))
+    if any(token in template.split("/", 3)[2] for token in ("{z}", "{x}", "{y}")) or "{" in parsed.query or "}" in parsed.query:
+        raise ValueError("segnaposto tile solo nel percorso URL")
     return template.replace("{z}", str(tile.zoom)).replace("{x}", str(tile.x)).replace("{y}", str(tile.y))
 
 
 def tile_for_coordinate(point: Coordinate, zoom: int) -> TileRef:
     """Tile (schema slippy map) che contiene la coordinata allo zoom dato."""
-    if not 0 <= zoom <= _MAX_TILE_ZOOM:
+    if isinstance(zoom, bool) or not isinstance(zoom, int) or not 0 <= zoom <= _MAX_TILE_ZOOM:
         raise ValueError(f"zoom fuori intervallo 0..{_MAX_TILE_ZOOM}: {zoom}")
     n = 2.0 ** zoom
     x = int((point.longitude + 180.0) / 360.0 * n)
-    lat_rad = math.radians(point.latitude)
+    lat_rad = math.radians(max(-85.05112878, min(85.05112878, point.latitude)))
     y = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
     return TileRef(zoom, max(0, min(int(n) - 1, x)), max(0, min(int(n) - 1, y)))
 
@@ -200,7 +221,7 @@ class TileCache:
     _entries: dict[str, dict[str, object]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.max_entries <= 0:
+        if isinstance(self.max_entries, bool) or not isinstance(self.max_entries, int) or not 1 <= self.max_entries <= 10000:
             raise ValueError("max_entries deve essere positivo")
 
     def add(self, tile: TileRef, url: str, *, label: str = "") -> None:

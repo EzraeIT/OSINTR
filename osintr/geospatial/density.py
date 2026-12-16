@@ -18,7 +18,7 @@ from .coordinates import Coordinate, GridCell, grid_cell
 
 
 def _validate_cell_size(cell_size_deg: float) -> float:
-    if cell_size_deg <= 0 or cell_size_deg > 180.0:
+    if isinstance(cell_size_deg, bool) or not isinstance(cell_size_deg, (int, float)) or not math.isfinite(float(cell_size_deg)) or cell_size_deg <= 0 or cell_size_deg > 180.0:
         raise ValueError("cell_size_deg deve essere tra 0 (escluso) e 180")
     return float(cell_size_deg)
 
@@ -54,7 +54,7 @@ class DensityResult:
         }
 
     def densest_cells(self, limit: int = 5) -> list[CellCount]:
-        if limit <= 0:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValueError("limit deve essere positivo")
         return sorted(self.cells, key=lambda c: c.count, reverse=True)[:limit]
 
@@ -115,7 +115,7 @@ def detect_spatial_outliers(points: list[Coordinate], cell_size_deg: float,
 
     Se la deviazione standard è 0 (densità uniforme) non ci sono outlier.
     """
-    if threshold_std <= 0:
+    if isinstance(threshold_std, bool) or not isinstance(threshold_std, (int, float)) or not math.isfinite(float(threshold_std)) or threshold_std <= 0:
         raise ValueError("threshold_std deve essere positiva")
     result = count_per_cell(points, cell_size_deg)
     if len(result.cells) < 2:

@@ -1,6 +1,19 @@
-include LICENSE README.md GUIDA.md COMANDI.md LIMITS.md VERDICT_RULES.md PROVIDER_KEYS.md CHANGELOG.md Dockerfile
+include LICENSE NOTICE README.md GUIDA.md COMANDI.md LIMITS.md VERDICT_RULES.md PROVIDER_KEYS.md CHANGELOG.md SECURITY.md RELEASE_INVENTORY.md CODEQL_TRIAGE.md GH_SECURE_CHECKLIST.md MCC_MNC_VERIFICATION.md Dockerfile .dockerignore install.sh pyproject.toml
 recursive-include docs *.svg *.html
-global-exclude *.pyc
-global-exclude __pycache__
-prune dist
+recursive-include examples *.md *.json *.py
+recursive-include scripts *.py
+recursive-include tests *.py
+recursive-include .github *.yml
+recursive-include osintr *.md
+global-exclude *.py[cod]
+global-exclude *.zip
+global-exclude .env
+global-exclude config.json
+recursive-exclude * __pycache__
+prune .venv
+prune .osintr
+prune .osintr_cache
+prune osint_reports
 prune build
+prune dist
+prune github-export

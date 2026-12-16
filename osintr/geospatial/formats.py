@@ -41,6 +41,24 @@ class Placemark:
         }
 
 
+_MAX_XML_CHARS = 5_000_000
+_MAX_POINTS = 100_000
+
+
+def _parse_xml(text: str, label: str) -> ET.Element:
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"testo {label} vuoto")
+    if len(text) > _MAX_XML_CHARS:
+        raise ValueError(f"{label} troppo grande (max {_MAX_XML_CHARS} caratteri)")
+    lowered = text[:10000].lower()
+    if "<!doctype" in lowered or "<!entity" in lowered:
+        raise ValueError(f"{label} con DTD/entita' non accettato")
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ValueError(f"{label} malformato: {exc}") from exc
+
+
 @dataclass
 class GpxData:
     """Contenuto di un file GPX: waypoint e tracce (liste di coordinate)."""
@@ -48,9 +66,11 @@ class GpxData:
     waypoints: list[Coordinate] = field(default_factory=list)
     tracks: list[list[Coordinate]] = field(default_factory=list)
     track_names: list[str] = field(default_factory=list)
+    routes: list[list[Coordinate]] = field(default_factory=list)
+    route_names: list[str] = field(default_factory=list)
 
     def total_points(self) -> int:
-        return len(self.waypoints) + sum(len(t) for t in self.tracks)
+        return len(self.waypoints) + sum(len(t) for t in self.tracks) + sum(len(r) for r in self.routes)
 
 
 @dataclass(frozen=True)
@@ -78,10 +98,22 @@ def _parse_coord_tuple(text: str, *, context: str) -> list[Coordinate]:
             lat = float(parts[1])
         except ValueError as exc:
             raise ValueError(f"coordinata non numerica in {context}: {token!r}") from exc
+        if len(parts) > 3 or (len(parts) == 3 and not _finite_text(parts[2])):
+            raise ValueError(f"altitudine non valida in {context}: {token!r}")
         if not is_valid_coordinate(lat, lon):
             raise ValueError(f"coordinata fuori intervallo in {context}: {token!r}")
         points.append(Coordinate(lat, lon))
+        if len(points) > _MAX_POINTS:
+            raise ValueError(f"troppi punti in {context} (max {_MAX_POINTS})")
     return points
+
+
+def _finite_text(value: str) -> bool:
+    try:
+        number = float(value)
+    except ValueError:
+        return False
+    return number == number and number not in (float("inf"), float("-inf"))
 
 
 def _local(tag: str) -> str:
@@ -90,23 +122,21 @@ def _local(tag: str) -> str:
 
 def parse_kml(text: str) -> list[Placemark]:
     """Estrae i Placemark (nome + coordinate) da un documento KML fornito."""
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError("testo KML vuoto")
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ValueError(f"KML malformato: {exc}") from exc
+    root = _parse_xml(text, "KML")
     placemarks: list[Placemark] = []
     for element in root.iter():
         if _local(element.tag) != "Placemark":
             continue
         name = ""
         coords: list[Coordinate] = []
+        for child in element:
+            if _local(child.tag) == "name" and child.text and not name:
+                name = child.text.strip()[:500]
         for child in element.iter():
-            if _local(child.tag) == "name" and child.text:
-                name = child.text.strip()
             if _local(child.tag) == "coordinates" and child.text:
                 coords.extend(_parse_coord_tuple(child.text, context="KML"))
+                if len(coords) > _MAX_POINTS:
+                    raise ValueError(f"troppi punti KML (max {_MAX_POINTS})")
         placemarks.append(Placemark(name=name, coordinates=tuple(coords)))
     if not placemarks:
         raise ValueError("nessun Placemark trovato nel KML")
@@ -115,12 +145,7 @@ def parse_kml(text: str) -> list[Placemark]:
 
 def parse_gpx(text: str) -> GpxData:
     """Parsa un documento GPX fornito: waypoint (wpt) e tracce (trk/trkseg)."""
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError("testo GPX vuoto")
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ValueError(f"GPX malformato: {exc}") from exc
+    root = _parse_xml(text, "GPX")
 
     def _point(element: ET.Element) -> Coordinate:
         try:
@@ -150,7 +175,20 @@ def parse_gpx(text: str) -> GpxData:
             for segment in segments:
                 data.tracks.append(segment)
                 data.track_names.append(name)
-    if not data.waypoints and not data.tracks:
+        elif tag == "rte":
+            name = ""
+            route: list[Coordinate] = []
+            for child in element:
+                if _local(child.tag) == "name" and child.text and not name:
+                    name = child.text.strip()[:500]
+                elif _local(child.tag) == "rtept":
+                    route.append(_point(child))
+            if route:
+                data.routes.append(route)
+                data.route_names.append(name)
+        if data.total_points() > _MAX_POINTS:
+            raise ValueError(f"troppi punti GPX (max {_MAX_POINTS})")
+    if not data.waypoints and not data.tracks and not data.routes:
         raise ValueError("nessun waypoint né traccia trovati nel GPX")
     return data
 
@@ -164,15 +202,28 @@ def parse_geo_csv(text: str, *, lat_column: str = "lat", lon_column: str = "lon"
     """
     if not isinstance(text, str) or not text.strip():
         raise ValueError("testo CSV vuoto")
-    reader = csv.DictReader(io.StringIO(text))
-    if reader.fieldnames is None:
+    if len(text) > _MAX_XML_CHARS:
+        raise ValueError("CSV troppo grande")
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+    try:
+        fieldnames = reader.fieldnames
+        raw_rows = list(reader)
+    except csv.Error as exc:
+        raise ValueError(f"CSV non leggibile: {exc}") from None
+    if fieldnames is None:
         raise ValueError("CSV senza intestazione")
-    if lat_column not in reader.fieldnames or lon_column not in reader.fieldnames:
+    if len(fieldnames) != len(set(fieldnames)):
+        raise ValueError("CSV con colonne duplicate")
+    if lat_column not in fieldnames or lon_column not in fieldnames:
         raise ValueError(
-            f"colonne {lat_column!r}/{lon_column!r} assenti; intestazione: {reader.fieldnames!r}"
+            f"colonne {lat_column!r}/{lon_column!r} assenti; intestazione: {fieldnames!r}"
         )
     rows: list[dict[str, object]] = []
-    for index, row in enumerate(reader, start=2):
+    for index, row in enumerate(raw_rows, start=2):
+        if None in row:
+            raise ValueError(f"riga {index}: troppe colonne")
+        if index - 1 > _MAX_POINTS:
+            raise ValueError(f"troppi punti CSV (max {_MAX_POINTS})")
         raw_lat = (row.get(lat_column) or "").strip()
         raw_lon = (row.get(lon_column) or "").strip()
         try:
@@ -249,11 +300,17 @@ def validate_geospatial(
             errors.append(f"geometria non dict: {geometry!r}")
             continue
         if geometry.get("type") not in {
-            "Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon",
+            "Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon", "GeometryCollection",
         }:
             errors.append(f"tipo geometria non supportato: {geometry.get('type')!r}")
-        elif "coordinates" not in geometry:
+        elif "coordinates" not in geometry and geometry.get("type") != "GeometryCollection":
             errors.append("geometria senza coordinates")
+        else:
+            try:
+                from .geojson import validate_geometry
+                validate_geometry(geometry)
+            except ValueError as exc:
+                errors.append(str(exc))
     if crs is not None:
         result = check_crs(crs)
         errors.extend(result.errors)

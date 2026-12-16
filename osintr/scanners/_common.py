@@ -25,6 +25,7 @@ from ..ports.processes import ProcessResult, ProcessRunner
 from ..sources._common import (
     SourceResult,
     error_result,
+    ok_result,
     skipped_result,
 )
 from ..sources.infrastructure import InfrastructureSources
@@ -432,9 +433,48 @@ def maybe_analyze(
     if analyzer is None:
         result = empty_source("gemini_analysis", "Sintesi AI non configurata")
     else:
-        result = safe_call(
-            "gemini_analysis", analyzer.analyze, dict(data), target.normalized
-        )
+        def cited_analysis() -> SourceResult[dict[str, Any]]:
+            # Mai report grezzo/testo libero al provider: snapshot minimo,
+            # evidenze redatte e affermazioni con citazioni validate.
+            from ..analysis.ai_insights import explain_verdict
+
+            snapshot = {
+                "target": target.normalized,
+                "type": target.type,
+                "verdict": data.get("verdict") or {},
+                "findings": data.get("findings") or [],
+                "source_status": statuses,
+                "correlations": data.get("correlations") or [],
+            }
+            outcome = explain_verdict(analyzer, snapshot)
+            if outcome.get("status") == "ok":
+                return ok_result("gemini_analysis", {
+                    "analysis": outcome.get("text") or "",
+                    "affermazioni": outcome.get("affermazioni") or [],
+                    "limiti": outcome.get("limiti") or [],
+                    "prossimi_passi": outcome.get("prossimi_passi") or [],
+                    "citazioni_inventate_rimosse": outcome.get(
+                        "citazioni_inventate_rimosse", 0
+                    ),
+                    "affermazioni_scartate": outcome.get(
+                        "affermazioni_scartate", 0
+                    ),
+                    "provider": outcome.get("provider"),
+                    "model_used": outcome.get("model_used"),
+                    "provider_tentati": outcome.get("provider_tentati") or [],
+                    "note": outcome.get("note"),
+                })
+            if outcome.get("status") == "skipped":
+                return skipped_result(
+                    "gemini_analysis",
+                    str(outcome.get("error") or "Sintesi AI saltata."),
+                )
+            return error_result(
+                "gemini_analysis",
+                str(outcome.get("error") or "Sintesi AI non disponibile."),
+            )
+
+        result = safe_call("gemini_analysis", cited_analysis)
     collect_source(
         target, data, statuses, errors, raw_sources, result, key="gemini_analysis"
     )

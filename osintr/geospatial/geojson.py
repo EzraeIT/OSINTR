@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 from .coordinates import BoundingBox, Coordinate, bounding_box
 
-GEOMETRY_TYPES = ("Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon")
+GEOMETRY_TYPES = ("Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon", "GeometryCollection")
 _FEATURE_TYPES = ("Feature", "FeatureCollection")
 
 
@@ -29,6 +29,8 @@ def _validate_position(position: object, *, context: str) -> None:
     if not _is_number(position[0]) or not _is_number(position[1]):
         raise ValueError(f"coordinate non numeriche in {context}: {position!r}")
     # In GeoJSON l'ordine è [lon, lat]; la validazione degli intervalli è qui sotto.
+    if len(position) > 3 or any(not _is_number(v) or v != v or v in (float("inf"), float("-inf")) for v in position):
+        raise ValueError(f"posizione con valori non finiti/eccessivi in {context}: {position!r}")
     lon, lat = float(position[0]), float(position[1])
     if not -90.0 <= lat <= 90.0:
         raise ValueError(f"latitudine fuori intervallo in {context}: {lat!r}")
@@ -52,6 +54,26 @@ def validate_geometry(geometry: object) -> dict[str, object]:
     geom_type = geometry.get("type")
     if geom_type not in GEOMETRY_TYPES:
         raise ValueError(f"tipo geometria non supportato: {geom_type!r}")
+    crs = geometry.get("crs")
+    if crs is not None:
+        crs_name = str(((crs.get("properties") or {}).get("name") if isinstance(crs, dict) else "") or "")
+        if crs_name not in {"urn:ogc:def:crs:OGC:1.3:CRS84", "EPSG:4326", "urn:ogc:def:crs:EPSG::4326"}:
+            raise ValueError(f"CRS GeoJSON non WGS84 non supportato: {crs_name!r}")
+    bbox = geometry.get("bbox")
+    if bbox is not None:
+        if not isinstance(bbox, (list, tuple)) or len(bbox) not in (4, 6) or any(not _is_number(v) or v != v or v in (float("inf"), float("-inf")) for v in bbox):
+            raise ValueError("bbox GeoJSON non valido")
+        west, south, east, north = float(bbox[0]), float(bbox[1]), float(bbox[-2]), float(bbox[-1]) if len(bbox)==4 else (float(bbox[0]), float(bbox[1]), float(bbox[3]), float(bbox[4]))
+        # bbox puo' attraversare antimeridiano (west > east), ma latitudini ordinate.
+        if not (-180 <= west <= 180 and -180 <= east <= 180 and -90 <= south <= north <= 90):
+            raise ValueError("bbox GeoJSON fuori intervallo")
+    if geom_type == "GeometryCollection":
+        geometries = geometry.get("geometries")
+        if not isinstance(geometries, (list, tuple)):
+            raise ValueError("GeometryCollection senza geometries")
+        for child in geometries:
+            validate_geometry(child)
+        return copy.deepcopy(geometry)
     if "coordinates" not in geometry:
         raise ValueError("geometria senza coordinates")
     coords = geometry["coordinates"]
@@ -201,6 +223,11 @@ def _positions_of(geometry: dict[str, object]) -> list[Coordinate]:
         for polygon in coords:  # type: ignore[union-attr]
             for ring in polygon:
                 positions.extend(ring)
+    elif geom_type == "GeometryCollection":
+        points: list[Coordinate] = []
+        for child in geometry.get("geometries") or []:  # type: ignore[union-attr]
+            points.extend(_positions_of(child))
+        return points
     return [Coordinate(float(p[1]), float(p[0])) for p in positions]
 
 

@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
+from ..analysis.company_people import (
+    company_people_from_registry,
+    company_people_summary,
+)
 from ..domain.targets import Target
 from ._common import (
     ScannerConfig,
@@ -126,27 +130,35 @@ class CompanyScanner:
             if isinstance(registry, dict)
             else None
         )
-        # Pivot persone collegate: gerente/amministratori dal registro
-        # (la scheda gratuita PT non li espone; BrasilAPI si').
+        # Pivot soggetti collegati: tutti i soci/amministratori dal
+        # registro con ruolo reale (prima ogni socio QSA era etichettato
+        # amministratore/gerente). Vista normalizzata + linked_people
+        # compatibile per cascata/correlazioni.
         if isinstance(registry, dict):
-            managers = registry.get("managers") or registry.get("qsa") or []
-            linked_people = []
-            for manager in managers if isinstance(managers, list) else []:
-                if isinstance(manager, dict):
-                    person_name = str(
-                        manager.get("nome") or manager.get("name") or ""
-                    ).strip()
-                else:
-                    person_name = str(manager).strip()
-                if person_name:
-                    linked_people.append(
-                        {
-                            "name": person_name,
-                            "relation": "amministratore/gerente",
-                        }
-                    )
-            if linked_people:
-                data["linked_people"] = linked_people
+            people = company_people_from_registry(
+                registry, source="company_registry"
+            )
+            if people:
+                data["company_people"] = people
+                data["company_people_summary"] = company_people_summary(
+                    people
+                )
+                data["linked_people"] = [
+                    {
+                        "name": person["name"],
+                        "relation": person["role_label"],
+                        "role_category": person["role_category"],
+                        "status": person["status"],
+                        "subject_type": person["subject_type"],
+                        "joined_on": person["joined_on"],
+                        "left_on": person["left_on"],
+                        **(
+                            {"cnpj": person["company_id"]}
+                            if person.get("company_id") else {}
+                        ),
+                    }
+                    for person in people
+                ]
         content = self.services.web_content
         if not name:
             data["sanctions_screening"] = {
@@ -162,8 +174,21 @@ class CompanyScanner:
                     "sanctions_screening", "WebContentSources non configurato"
                 )
             else:
+                country = (
+                    "BR" if target.type == "cnpj" else
+                    "PT" if target.type == "nif_pt" else
+                    value[:2].upper() if target.type == "piva" else None
+                )
                 screening = safe_call(
-                    "sanctions_screening", content.sanctions_screening, str(name)
+                    "sanctions_screening",
+                    lambda: content.sanctions_screening(
+                        str(name), country=country,
+                        entity_type="organizzazione",
+                        identifiers=[{
+                            "type": target.type, "value": value,
+                            "country": country,
+                        }],
+                    ),
                 )
             collect_source(
                 target,

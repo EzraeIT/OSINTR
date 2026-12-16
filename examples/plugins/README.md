@@ -76,12 +76,14 @@ sensibili già presenti nel report.
 Uso da Python:
 
 ```python
-from osintr.plugins import discover_plugins, read_enable_list, run_plugins
+from osintr.plugins import discover_plugins, run_plugins
 
-found = discover_plugins(["examples/plugins"], enabled=read_enable_list())
+enabled = ["keyword-offline"]  # consenso esplicito, solo per questo esempio
+found = discover_plugins(["examples/plugins"], enabled=enabled)
 report = run_plugins(found.plugins, {"target_type": "domain",
                                      "target": "xn--esempio.com"},
-                     enabled=read_enable_list())
+                     enabled=enabled)
+print([finding.code for result in report.results for finding in result.findings])
 ```
 
 Per abilitarlo, aggiungi `"keyword-offline"` a

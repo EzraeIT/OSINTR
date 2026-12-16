@@ -247,6 +247,18 @@ def http_failure(
     if extra and extra not in message:
         message = f"{message} - risposta del servizio: {extra}"
     metadata: dict[str, Any] = {"http_status": status}
+    # Salute provider dichiarata: attesa/quota vanno persistite, cosi'
+    # retry e report non indovinano e non martellano un provider saturo.
+    try:
+        from .provider_health import parse_quota_headers
+
+        metadata.update(parse_quota_headers(getattr(response, "headers", None)))
+    except Exception:
+        pass
+    if status == 429 and metadata.get("retry_after_seconds") is not None:
+        wait = int(float(metadata["retry_after_seconds"]) + 0.999)
+        if wait > 0 and "secondi" not in message:
+            message = f"{message} (riprova tra circa {wait} secondi)"
     # Dettaglio tecnico grezzo: il client HTTP lo fornisce separato
     # (``error_detail`` = testo dell'eccezione, mai mostrato all'utente);
     # altrimenti e' il messaggio composto qui sopra (testo grezzo del

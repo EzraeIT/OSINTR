@@ -78,6 +78,10 @@ SOL_USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 SOL_USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 DOGE_API = "https://api.blockcypher.com/v1/doge/main/addrs"
 ETHERSCAN_V2 = "https://api.etherscan.io/v2/api"
+# Verificati live 2026-12-15 con indirizzi sintetici checksum-validi:
+# XRPL pubblico risponde actNotFound, Horizon 404 per conto inesistente.
+XRPL_RPC = "https://xrplcluster.com/"
+STELLAR_HORIZON = "https://horizon.stellar.org"
 
 # Backwards-compatible aliases for the first RPC endpoint / UTXO base URLs.
 UTXO_ENDPOINTS = {"btc": BTC_API + "/api/address/", "ltc": LTC_API + "/api/address/"}
@@ -104,6 +108,17 @@ class _JsonClient:
             return response.json()
         except (TypeError, ValueError):
             return None
+
+    def get_json_status(self, url: str) -> tuple[int, Any]:
+        try:
+            response = self.http.get(url)
+            status = int(getattr(response, "status", 0) or 0)
+            try:
+                return status, response.json()
+            except (TypeError, ValueError):
+                return status, None
+        except Exception:
+            return 0, None
 
     def post_json(self, url: str, payload: dict[str, Any]) -> Any:
         try:
@@ -447,6 +462,45 @@ class BlockchainSources:
             },
         )
 
+    # -- XRP / Stellar --------------------------------------------------
+    def xrp_snapshot(self, address: str) -> SourceResult[dict[str, Any]]:
+        data = self._json.post_json(XRPL_RPC, {"method": "account_info", "params": [{"account": address, "ledger_index": "validated"}]})
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict):
+            return error_result("xrp", "RPC XRPL non disponibile o risposta non valida")
+        if result.get("error") == "actNotFound":
+            return ok_result("xrp", {"chain": "xrp", "type": "not-activated", "native_symbol": "XRP", "native": 0.0, "tokens": {}, "_note": "conto non trovato sul ledger validato: non attivato o mai finanziato"})
+        account = result.get("account_data")
+        if result.get("status") != "success" or not isinstance(account, dict):
+            return error_result("xrp", f"XRPL: {result.get('error_message') or result.get('error') or 'risposta inattesa'}")
+        try: balance = int(account.get("Balance") or 0) / 1_000_000
+        except (TypeError, ValueError): balance = 0.0
+        lines = self._json.post_json(XRPL_RPC, {"method": "account_lines", "params": [{"account": address, "ledger_index": "validated", "limit": 200}]})
+        line_rows = ((lines or {}).get("result") or {}).get("lines") if isinstance(lines, dict) else None
+        tokens: dict[str, float] = {}
+        if isinstance(line_rows, list):
+            for row in line_rows:
+                if isinstance(row, dict) and row.get("currency"):
+                    try: tokens[str(row["currency"])] = tokens.get(str(row["currency"]), 0.0) + float(row.get("balance") or 0)
+                    except (TypeError, ValueError): pass
+        return ok_result("xrp", {"chain": "xrp", "type": "account", "native_symbol": "XRP", "native": balance, "tokens": tokens, "sequence": account.get("Sequence"), "owner_count": account.get("OwnerCount"), "previous_tx": account.get("PreviousTxnID"), "ledger_index": result.get("ledger_index"), "trust_lines_sampled": len(line_rows) if isinstance(line_rows, list) else None, "_note": "trust line campionate max 200; saldo XRP include riserva base/owner" if isinstance(line_rows, list) else "trust line non disponibili in questa lettura"})
+
+    def xlm_snapshot(self, address: str) -> SourceResult[dict[str, Any]]:
+        status, data = self._json.get_json_status(f"{STELLAR_HORIZON}/accounts/{address}")
+        if status == 404:
+            return ok_result("xlm", {"chain": "xlm", "type": "not-activated", "native_symbol": "XLM", "native": 0.0, "tokens": {}, "_note": "conto non trovato su Horizon: non attivato o mai finanziato"})
+        if status != 200 or not isinstance(data, dict):
+            return error_result("xlm", f"Horizon Stellar non disponibile (HTTP {status or 'rete'})")
+        native = 0.0; tokens: dict[str, float] = {}
+        for row in data.get("balances") or []:
+            if not isinstance(row, dict): continue
+            try: amount = float(row.get("balance") or 0)
+            except (TypeError, ValueError): continue
+            if row.get("asset_type") == "native": native = amount
+            elif row.get("asset_code"): tokens[str(row["asset_code"])] = tokens.get(str(row["asset_code"]), 0.0) + amount
+        return ok_result("xlm", {"chain": "xlm", "type": "account", "native_symbol": "XLM", "native": native, "tokens": tokens, "sequence": data.get("sequence"), "subentry_count": data.get("subentry_count"), "home_domain": data.get("home_domain"), "last_modified_ledger": data.get("last_modified_ledger")})
+
+
     def snapshot(
         self, family: str, address: str, hints: list[str] | None = None
     ) -> list[SourceResult[dict[str, Any]]]:
@@ -460,6 +514,10 @@ class BlockchainSources:
             return [self.doge_snapshot(address)]
         if family == "sol":
             return [self.solana_snapshot(address)]
+        if family == "xrp":
+            return [self.xrp_snapshot(address)]
+        if family == "xlm":
+            return [self.xlm_snapshot(address)]
         return [
             error_result(
                 f"blockchain_{family}", f"adapter {family} non ancora configurato"

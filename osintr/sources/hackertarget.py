@@ -212,6 +212,25 @@ class HackerTargetSource:
                 return cached
             result = producer()
             self._cache[key] = (time.monotonic(), result)
+            # Tetto memoria: via le voci piu' vecchie (e i loro lock
+            # non in uso) invece di crescere per tutta la cascata.
+            while len(self._cache) > 256:
+                oldest = min(self._cache, key=lambda k: self._cache[k][0])
+                self._cache.pop(oldest, None)
+                with self._locks_guard:
+                    lock = self._locks.get(oldest)
+                    if lock is not None and not lock.locked():
+                        self._locks.pop(oldest, None)
+            # Copia anche al primo uso: mutare il risultato restituito
+            # non deve avvelenare la cache condivisa.
+            copied = self._cached(key)
+            if copied is not None:
+                data = copied.data
+                if isinstance(data, dict):
+                    data.pop("_riuso", None)
+                copied.metadata.pop("riusato", None)
+                copied.metadata.pop("riuso_nota", None)
+                return copied
             return result
 
     def reverse_ip(self, ip: str) -> SourceResult[dict[str, Any]]:

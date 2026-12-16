@@ -13,9 +13,8 @@ import hashlib
 import html
 import io
 import json
-from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping
 
 FORMATS = ("markdown", "json", "csv", "html")
 

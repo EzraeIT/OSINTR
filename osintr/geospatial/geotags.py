@@ -64,6 +64,15 @@ class CityInfo:
     timezone: str
     language: str
 
+    def __post_init__(self) -> None:
+        from .coordinates import Coordinate
+        coord = Coordinate(self.latitude, self.longitude)
+        object.__setattr__(self, "latitude", coord.latitude)
+        object.__setattr__(self, "longitude", coord.longitude)
+        if isinstance(self.radius_m, bool) or not isinstance(self.radius_m, (int, float)) or not 0 < float(self.radius_m) <= 100000:
+            raise ValueError("radius_m non valido")
+        object.__setattr__(self, "radius_m", int(self.radius_m))
+
     def to_dict(self) -> dict[str, object]:
         return {
             "name": self.name,
@@ -174,7 +183,6 @@ _ALIASES: dict[str, str] = {
     "naples": "napoli",
     "turin": "torino",
     "lisbon": "lisbona",
-    "porto alegre": "porto alegre",
     "bologna": "bologna",
     "athens": "atene",
     "berlin": "berlino",
@@ -183,7 +191,6 @@ _ALIASES: dict[str, str] = {
     "marseille": "marsiglia",
     "lyon": "lione",
     "brussels": "bruxelles",
-    "cologne": "colonia",
 }
 
 
@@ -222,6 +229,8 @@ def geocode_city(
     if geocoder is not None:
         result = geocoder(name)
         if result is not None:
+            if result.get("match_status") in {"ambiguous", "inconclusive"}:
+                raise ValueError(f"città ambigua/non verificabile: {name!r}")
             return CityInfo(
                 name=str(result.get("name") or name),
                 country_code=str(result.get("country_code") or ""),
@@ -251,19 +260,33 @@ def nominatim_geocoder(http_client: Any) -> Callable[[str], Mapping[str, Any] | 
     def _geocode(name: str) -> Mapping[str, Any] | None:
         result = adapter.geocode(name)
         data = result.data if result.ok else None
-        if not isinstance(data, dict) or data.get("lat") is None:
+        if not isinstance(data, dict) or data.get("lat") is None or data.get("match_status") in {"ambiguous", "inconclusive"}:
             return None
         return {
             "name": str(data.get("display_name") or name),
             "country_code": str(data.get("country_code") or ""),
             "latitude": float(data["lat"]),  # type: ignore[arg-type]
             "longitude": float(data["lon"]),  # type: ignore[arg-type]
-            "radius_m": 500 if data.get("precise") else _RADIUS_LARGE_M,
+            "radius_m": _radius_from_bbox(data) or (500 if data.get("precise") else _RADIUS_LARGE_M),
+            "match_status": data.get("match_status"),
             "timezone": "",
             "language": "",
         }
 
     return _geocode
+
+
+def _radius_from_bbox(data: Mapping[str, Any]) -> int | None:
+    bbox = data.get("boundingbox")
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    try:
+        from .coordinates import Coordinate, haversine_km
+        south, north, west, east = (float(v) for v in bbox)
+        diagonal = haversine_km(Coordinate(south, west), Coordinate(north, east)) * 1000
+    except (TypeError, ValueError):
+        return None
+    return max(100, min(100000, int(diagonal / 2))) if diagonal > 0 else None
 
 
 def _get(item: Mapping[str, Any], *keys: str) -> Any:
@@ -315,13 +338,19 @@ def geotag_to_record(
         source = f"geotag ({source})"
     raw_rel = _get(item, "reliability", "affidabilita", "affidabilità")
     accuracy = _get(item, "accuracy_m", "accuratezza_m")
+    if isinstance(accuracy, bool) or isinstance(raw_rel, bool):
+        raise ValueError("accuracy_m/reliability devono essere numeri")
+    try:
+        accuracy_value = float(accuracy) if accuracy is not None else city.radius_m
+        reliability_value = float(raw_rel) if raw_rel is not None else None
+    except (TypeError, ValueError) as exc:
+        raise ValueError("accuracy_m/reliability devono essere numeri") from exc
+    # Un geotag cittadino non diventa preciso per un accuracy dichiarato
+    # minore del raggio del luogo risolto.
+    accuracy_value = max(accuracy_value, float(city.radius_m))
     record = PositionRecord(
-        timestamp=timestamp,
-        latitude=city.latitude,
-        longitude=city.longitude,
-        accuracy_m=float(accuracy) if accuracy is not None else city.radius_m,
-        source=source,
-        reliability=float(raw_rel) if raw_rel is not None else None,
+        timestamp=timestamp, latitude=city.latitude, longitude=city.longitude,
+        accuracy_m=accuracy_value, source=source, reliability=reliability_value,
     )
     # La fonte geotag è evidenza debole per definizione: se l'affidabilità
     # dedotta dalla fonte è più alta di 0.3 senza un valore esplicito,
