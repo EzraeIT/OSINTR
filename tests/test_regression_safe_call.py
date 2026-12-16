@@ -1,6 +1,6 @@
 """Regressione v0.13.1: safe_call kwargs + catena AI.
 
-Bug dispositivo 2026-12-13: pivot cripto-esempio.com fallito con
+Bug dispositivo 2026-12-13: pivot alfacripto.com fallito con
 ``TypeError: safe_call() got an unexpected keyword argument
 'otx_api_key'`` (0 entita', verdetto rete DA VERIFICARE 0) e
 --ai-explain fallito con TypeError. Causa: ``safe_call`` non
@@ -98,7 +98,7 @@ class _OkProvider:
         return ok_result("gemini_analysis", {"analysis": "ok", "provider": "groq"})
 
     def complete(self, prompt: str, source_id: str = "ai") -> Any:
-        return ok_result(source_id, {"analysis": "sintesi", "provider": "groq",
+        return ok_result(source_id, {"analysis": '{"affermazioni": [{"testo": "Target example.com analizzato.", "citazioni": ["target:example.com"]}]}', "provider": "groq",
                                      "model_used": "modello-finto"})
 
 
@@ -107,13 +107,13 @@ class AiChainTypeErrorTests(unittest.TestCase):
         chain = AIChain(providers=[("gemini", _BoomProvider()), ("groq", _OkProvider())])  # type: ignore[list-item]
         result = chain.complete("prompt", "ai_explain")
         self.assertTrue(result.ok)
-        self.assertEqual(result.data["analysis"], "sintesi")
+        self.assertIn("affermazioni", result.data["analysis"])
 
     def test_ai_explain_mock_senza_typeerror(self) -> None:
         chain = AIChain(providers=[("gemini", _BoomProvider()), ("groq", _OkProvider())])  # type: ignore[list-item]
         outcome = explain_verdict(chain, {"target": "example.com", "verdict": {}, "findings": []})
         self.assertEqual(outcome["status"], "ok")
-        self.assertEqual(outcome["text"], "sintesi")
+        self.assertIn("example.com", outcome["text"])
 
 
 if __name__ == "__main__":

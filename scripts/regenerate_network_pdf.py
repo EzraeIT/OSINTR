@@ -4,8 +4,8 @@
 Uso:
     python3 scripts/regenerate_network_pdf.py \
         --input-dir /tmp/caso \
-        --output /tmp/caso/rete_esempio.pdf \
-        --analyst Analista --case-ref ESEMPIO-CTA-001
+        --output /tmp/caso/rete_caso_cta.pdf \
+        --analyst Analista --case-ref CASO-CTA-001
 
 Nessuna nuova scansione in rete: legge solo i ``*.json`` della cartella
 (escluso ``*_correlazioni.json``), ricostruisce i casi forensi offline
@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input-dir", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--analyst", default="Analista")
-    parser.add_argument("--case-ref", default="ESEMPIO-CTA-001")
+    parser.add_argument("--case-ref", default="CASO-CTA-001")
     parser.add_argument("--lang", default="it")
     args = parser.parse_args(argv)
 
@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_type,
                 data,
                 case,
-                f"./report_esempio/{data['_report_file']}",
+                f"./report_caso/{data['_report_file']}",
             )
         )
         by_target[target] = data

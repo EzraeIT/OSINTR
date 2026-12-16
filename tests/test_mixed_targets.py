@@ -2,7 +2,7 @@
 rapporto di rete combinato (PDF) e parsing del comando unico.
 
 Tutto offline: scanner finti e dati di prova locali, nessuna richiesta di rete.
-I valori di classificazione usati sono quelli dell'indagine ESEMPIO (domini, nomi,
+I valori di classificazione usati sono quelli dell'indagine QZX (domini, nomi,
 email, telefoni, CNPJ, IBAN, wallet): la classificazione è pura e non tocca la
 rete, quindi verificarla qui non è una scansione reale dei target.
 """
@@ -35,25 +35,25 @@ try:
 except ImportError:
     HAS_REPORTLAB = False
 
-# Tutti i target dell'indagine ESEMPIO, con il tipo atteso (classificazione pura).
+# Tutti i target dell'indagine QZX, con il tipo atteso (classificazione pura).
 MIXED_TARGETS = [
-    ("banca-esempio.com.br", "domain"),
+    ("qzxbank.com.br", "domain"),
     ("ce.qzx", "domain"),
     ("lotteria.example", "domain"),
-    ("lotto-esempio.com.br", "domain"),
-    ("Tiago Esempio", "person"),
-    ("Ana Esempio Lima", "person"),
+    ("sorte10.com.br", "domain"),
+    ("Paulo Sintetico", "person"),
+    ("Ana Sintetica Lima Silva", "person"),
     ("amministrazione@yahpo.com.br", "email"),
-    ("+558530000001", "phone"),
-    ("Mario Esempio", "person"),
+    ("+558540000001", "phone"),
+    ("Marco Sintetico", "person"),
     ("22.333.444/0001-81", "cnpj"),
     ("33.444.555/0001-81", "cnpj"),
     ("44.555.666/0001-81", "cnpj"),
-    ("PT46000700000000000000001", "iban"),
+    ("PT50000000000000000000001", "iban"),
     ("TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj", "wallet_tron"),
     ("0x1111111111111111111111111111111111111111", "wallet_blockchain"),
     ("0x2222222222222222222222222222222222222222", "wallet_blockchain"),
-    ("+5585990000002", "phone"),
+    ("+5585999990002", "phone"),
 ]
 
 WALLET_EVM = "0x1111111111111111111111111111111111111111"
@@ -83,14 +83,14 @@ class TestMixedClassification(unittest.TestCase):
                 self.assertEqual(classify_target(value), expected)
 
     def test_person_names_are_not_domains_or_usernames(self):
-        for name in ("Tiago Esempio", "Ana Esempio Lima", "Mario Esempio"):
+        for name in ("Paulo Sintetico", "Ana Sintetica Lima Silva", "Marco Sintetico"):
             self.assertEqual(classify_target(name), "person")
 
 
 class TestMixedCorrelation(unittest.TestCase):
     def test_wallet_target_correlates_with_domain_listing_it(self):
         domain = _fake_report(
-            "banca-esempio.com.br",
+            "qzxbank.com.br",
             "domain",
             http_fingerprint={
                 "crypto_addresses_found": {"evm": [WALLET_EVM]},
@@ -106,7 +106,7 @@ class TestMixedCorrelation(unittest.TestCase):
             wallet_snapshots=[{"address": WALLET_EVM, "family": "evm"}],
         )
         correlations = find_correlations(
-            {"banca-esempio.com.br": domain, WALLET_EVM: wallet}, min_shared=2
+            {"qzxbank.com.br": domain, WALLET_EVM: wallet}, min_shared=2
         )
         kinds = {(c["type"], c["value"]) for c in correlations}
         self.assertIn(("Wallet evm", WALLET_EVM), kinds)
@@ -114,17 +114,17 @@ class TestMixedCorrelation(unittest.TestCase):
     def test_iban_target_is_strong_fingerprint(self):
         # L'IBAN come target è un fingerprint forte anche senza campo dedicato:
         iban = _fake_report(
-            "PT46000700000000000000001", "iban", ofac_matches=[]
+            "PT50000000000000000000001", "iban", ofac_matches=[]
         )
-        strong, _ = extract_fingerprints("PT46000700000000000000001", iban)
-        self.assertIn(("IBAN target", "PT46000700000000000000001"), strong)
+        strong, _ = extract_fingerprints("PT50000000000000000000001", iban)
+        self.assertIn(("IBAN target", "PT50000000000000000000001"), strong)
 
     def test_person_target_is_weak_only(self):
-        report = _fake_report("Tiago Esempio", "person")
-        strong, weak = extract_fingerprints("Tiago Esempio", report)
+        report = _fake_report("Paulo Sintetico", "person")
+        strong, weak = extract_fingerprints("Paulo Sintetico", report)
         # I nominativi sono normalizzati in maiuscolo e restano deboli (omonimia).
-        self.assertNotIn(("Persona target", "TIAGO ESEMPIO"), strong)
-        self.assertIn(("Persona target", "TIAGO ESEMPIO"), weak)
+        self.assertNotIn(("Persona target", "PAULO SINTETICO"), strong)
+        self.assertIn(("Persona target", "PAULO SINTETICO"), weak)
 
     def test_cnpj_target_is_strong(self):
         report = _fake_report(CNPJ, "cnpj")
@@ -136,25 +136,25 @@ class TestMixedNetworkCase(unittest.TestCase):
     def _entries(self):
         return [
             NetworkEntry(
-                "banca-esempio.com.br",
+                "qzxbank.com.br",
                 "domain",
                 _fake_report(
-                    "banca-esempio.com.br",
+                    "qzxbank.com.br",
                     "domain",
                     http_fingerprint={
                         "crypto_addresses_found": {"evm": [WALLET_EVM]},
                         "emails_found": ["amministrazione@yahpo.com.br"],
-                        "phones_found": ["+558530000001"],
+                        "phones_found": ["+558540000001"],
                     },
                     wallets=[{"family": "evm", "addresses": [WALLET_EVM]}],
                 ),
                 None,
-                "report_banca-esempio.json",
+                "report_qzxbank.json",
             ),
             NetworkEntry(
-                "Tiago Esempio",
+                "Paulo Sintetico",
                 "person",
-                _fake_report("Tiago Esempio", "person"),
+                _fake_report("Paulo Sintetico", "person"),
                 None,
                 "report_tiago.json",
             ),
@@ -186,9 +186,9 @@ class TestMixedNetworkCase(unittest.TestCase):
                 "report_cnpj.json",
             ),
             NetworkEntry(
-                "PT46000700000000000000001",
+                "PT50000000000000000000001",
                 "iban",
-                _fake_report("PT46000700000000000000001", "iban"),
+                _fake_report("PT50000000000000000000001", "iban"),
                 None,
                 "report_iban.json",
             ),
@@ -197,14 +197,14 @@ class TestMixedNetworkCase(unittest.TestCase):
     def test_case_ref_and_mixed_identities(self):
         entries = self._entries()
         case = run_network_case(
-            entries, analyst="Analista", case_ref="ESEMPIO-CTA-001", lang="it"
+            entries, analyst="Analista", case_ref="CASO-CTA-001", lang="it"
         )
         self.assertEqual(case["meta"]["analyst"], "Analista")
-        self.assertEqual(case["meta"]["case_ref"], "ESEMPIO-CTA-001")
+        self.assertEqual(case["meta"]["case_ref"], "CASO-CTA-001")
         by_target = {t["target"]: t for t in case["targets"]}
         self.assertEqual(len(case["targets"]), 5)
         # I target non-dominio sono nodi del rapporto, con identità e limiti.
-        person = by_target["Tiago Esempio"]
+        person = by_target["Paulo Sintetico"]
         self.assertEqual(person["type"], "person")
         self.assertIn("Nominativo", person["identity"]["label"])
         self.assertIn("omonimia", person["identity"]["caveat"])
@@ -216,10 +216,10 @@ class TestMixedNetworkCase(unittest.TestCase):
         self.assertEqual(
             cnpj["identity"]["registered_name"], "Societa di prova LTDA"
         )
-        iban = by_target["PT46000700000000000000001"]
+        iban = by_target["PT50000000000000000000001"]
         self.assertEqual(iban["type"], "iban")
         self.assertEqual(iban["identity"]["label"], "IBAN (target)")
-        domain = by_target["banca-esempio.com.br"]
+        domain = by_target["qzxbank.com.br"]
         self.assertIsNone(domain["identity"])
 
     def test_shared_identifiers_include_wallet(self):
@@ -245,16 +245,16 @@ class TestMixedNetworkPdf(unittest.TestCase):
 
         entries = [
             NetworkEntry(
-                "banca-esempio.com.br",
+                "qzxbank.com.br",
                 "domain",
-                _fake_report("banca-esempio.com.br", "domain"),
+                _fake_report("qzxbank.com.br", "domain"),
                 None,
-                "report_banca-esempio.json",
+                "report_qzxbank.json",
             ),
             NetworkEntry(
-                "Tiago Esempio",
+                "Paulo Sintetico",
                 "person",
-                _fake_report("Tiago Esempio", "person"),
+                _fake_report("Paulo Sintetico", "person"),
                 None,
                 "report_tiago.json",
             ),
@@ -272,7 +272,7 @@ class TestMixedNetworkPdf(unittest.TestCase):
             ),
         ]
         case = run_network_case(
-            entries, analyst="Analista", case_ref="ESEMPIO-CTA-001", lang="it"
+            entries, analyst="Analista", case_ref="CASO-CTA-001", lang="it"
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "rete.pdf")
@@ -289,41 +289,41 @@ class TestMixedNetworkPdf(unittest.TestCase):
 
 
 class TestSingleCommandParsing(unittest.TestCase):
-    def test_single_command_parses(self):
+    def test_giorgio_single_command_parses(self):
         parser = build_parser()
         argv = [
             "--targets",
-            "banca-esempio.com.br",
+            "qzxbank.com.br",
             "ce.qzx",
             "lotteria.example",
-            "lotto-esempio.com.br",
-            "Tiago Esempio",
-            "Ana Esempio Lima",
+            "sorte10.com.br",
+            "Paulo Sintetico",
+            "Ana Sintetica Lima Silva",
             "amministrazione@yahpo.com.br",
-            "+558530000001",
-            "Mario Esempio",
+            "+558540000001",
+            "Marco Sintetico",
             "22.333.444/0001-81",
             "33.444.555/0001-81",
             "44.555.666/0001-81",
-            "PT46000700000000000000001",
+            "PT50000000000000000000001",
             "TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj",
             "0x1111111111111111111111111111111111111111",
             "0x2222222222222222222222222222222222222222",
-            "+5585990000002",
+            "+5585999990002",
             "--pdf-network",
-            "rete_esempio.pdf",
+            "rete_caso_cta.pdf",
             "--pdf-ofac",
             "--analyst",
             "Analista",
             "--case-ref",
-            "ESEMPIO-CTA-001",
+            "CASO-CTA-001",
         ]
         args = parser.parse_args(argv)
         self.assertEqual(len(args.targets), 17)
-        self.assertEqual(args.pdf_network, "rete_esempio.pdf")
+        self.assertEqual(args.pdf_network, "rete_caso_cta.pdf")
         self.assertTrue(args.pdf_ofac)
         self.assertEqual(args.analyst, "Analista")
-        self.assertEqual(args.case_ref, "ESEMPIO-CTA-001")
+        self.assertEqual(args.case_ref, "CASO-CTA-001")
         self.assertEqual(
             [classify_target(v) for v in args.targets],
             [expected for _, expected in MIXED_TARGETS],
@@ -383,7 +383,7 @@ class TestRunNetworkScanMixed(unittest.TestCase):
             api_key=lambda name: None,
         )
         with tempfile.TemporaryDirectory() as tmp:
-            pdf_path = os.path.join(tmp, "rete_esempio.pdf")
+            pdf_path = os.path.join(tmp, "rete_caso_cta.pdf")
             args = argparse.Namespace(
                 no_analyze=True,
                 pdf_ofac=False,
@@ -391,7 +391,7 @@ class TestRunNetworkScanMixed(unittest.TestCase):
                 pdf_no_discover=False,
                 pdf_no_redact=False,
                 analyst="Analista",
-                case_ref="ESEMPIO-CTA-001",
+                case_ref="CASO-CTA-001",
                 output=tmp,
                 min_shared=2,
             )
@@ -407,7 +407,7 @@ class TestRunNetworkScanMixed(unittest.TestCase):
             self.assertEqual(result, pdf_path)
             self.assertTrue(os.path.exists(pdf_path))
             self.assertGreater(os.path.getsize(pdf_path), 1000)
-            corr_path = os.path.join(tmp, "rete_esempio_correlazioni.json")
+            corr_path = os.path.join(tmp, "rete_caso_cta_correlazioni.json")
             self.assertTrue(os.path.exists(corr_path))
             with open(corr_path, encoding="utf-8") as handle:
                 corr = json.load(handle)

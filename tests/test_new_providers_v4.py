@@ -478,7 +478,7 @@ class TestConfigCliAllowlist(unittest.TestCase):
                     names = set(subs[0].choices) if subs else set()
                     groups[name] = names
                     total += len(names)
-        self.assertEqual(total, 135)  # 90 + geo insar (0.14.0)
+        self.assertEqual(total, 143)  # 90 + geo insar (0.14.0)
         for cmd in ("flight", "vessel", "stats"):
             self.assertIn(cmd, groups["geo"], cmd)
         self.assertIn("opencellid", groups["radio"])

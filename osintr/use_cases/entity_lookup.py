@@ -59,7 +59,7 @@ def lookup_entity(
     def geo_check(address: str, expected: str, basis: str) -> None:
         if geocoding is None:
             return
-        result = _record(statuses, geocoding.geocode(address))
+        result = _record(statuses, geocoding.geocode(address, expected_country=expected))
         if result.status.status == "error":
             return  # plausibility could not be assessed; do not infer "not found"
         res["geo"] = result.data
@@ -228,25 +228,50 @@ def lookup_entity(
                 res["companies_house"] = ch.data
                 res["sources"].append("Companies House (UK)")
         sanctions = _record(
-            statuses, registries.opensanctions(name, keys.get("OPENSANCTIONS_API_KEY"))
+            statuses,
+            registries.opensanctions(
+                name,
+                keys.get("OPENSANCTIONS_API_KEY"),
+                country=ref_country,
+                entity_type="organizzazione",
+                identifiers=(
+                    [{"type": "vat", "value": vat, "country": ref_country}]
+                    if vat else None
+                ),
+            ),
         )
         if sanctions.status.status == "ok":
-            matches = sanctions.data or []
-            res["opensanctions"] = matches
+            assessed = sanctions.data if isinstance(sanctions.data, dict) else {}
+            matches = assessed.get("matches") or []
+            res["opensanctions"] = assessed
             res["sources"].append("OpenSanctions")
             if matches:
+                points = int(assessed.get("points") or 0)
+                classification = assessed.get("strongest_classification")
+                severity = (
+                    "high" if points >= 15 else
+                    "medium" if points >= 5 else
+                    "low" if points else "info"
+                )
                 findings.append(
                     Finding(
                         "ENT_SANCTION_MATCH",
-                        "critical",
-                        "medium",
+                        severity,
+                        "medium" if points else "low",
                         "interpretation",
                         "entity",
                         "OpenSanctions",
                         {
                             "count": len(matches),
                             "name": name,
-                            "score": max(x.get("score") or 0 for x in matches),
+                            "score": max(
+                                (x.get("assessment") or {}).get("provider_score") or 0
+                                for x in matches
+                            ),
+                            "classification": classification,
+                            "category": assessed.get("strongest_category"),
+                            "watchlist_points": points,
+                            "identity_assertion": False,
                         },
                     )
                 )

@@ -35,10 +35,10 @@ def resp(status, payload=None, error=""):
 
 CNPJ_PAYLOAD = {
     "cnpj": "11222333000181",
-    "razao_social": "LOTTERIA ESEMPIO LTDA",
-    "nome_fantasia": "ESEMPIO",
+    "razao_social": "QZX LOTTERIA LTDA",
+    "nome_fantasia": "QZX",
     "descricao_situacao_cadastral": "ATIVA",
-    "ddd_telefone_1": "8530000001",
+    "ddd_telefone_1": "8540000001",
     "qsa": [{"nome_socio": "Socio Uno", "qualificacao_socio": "Socio"}],
     "logradouro": "Rua Exemplo",
     "numero": "1",
@@ -107,7 +107,7 @@ class TestRegression0153(unittest.TestCase):
         ])
         result = RegistrySources(http=http).cnpj("11.222.333/0001-81")
         self.assertTrue(result.ok)
-        self.assertEqual(result.data["name"], "LOTTERIA ESEMPIO LTDA")
+        self.assertEqual(result.data["name"], "QZX LOTTERIA LTDA")
         self.assertIn("Minha Receita", result.data["_source"])
         self.assertIn("fallback", result.data["_note"])
         self.assertTrue(result.metadata["fallback_usato"])
@@ -159,6 +159,7 @@ class TestRegression0153(unittest.TestCase):
         report["verdict"] = compute_verdict(report)
         payload = json.dumps({
             "summary": "Sintesi tollerata.",
+            "summary_citations": ["verdict:esempio.com"],
             "source_comparison": {
                 "topic": "copertura",
                 "observation": "Fast dichiarato.",
@@ -171,25 +172,29 @@ class TestRegression0153(unittest.TestCase):
                 "motivazione": "Omonimia possibile.",
                 "citazioni": ["target:esempio.com"],
             }],
-            "limits": ["Consultiva."],
+            "limits": [{"testo": "Copertura fast parziale.", "citazioni": ["source:esempio.com:exposures"]}],
         })
         chain = AIChain(providers=[("gemini", FakeProvider(text=payload))])
-        result = advanced_analysis(chain, report, reports={"esempio.com": report})
+        result = advanced_analysis(
+            chain, report, reports={"esempio.com": report},
+            correlations=[{"type": "Nome simile", "value": "Nome",
+                           "targets": ["esempio.com"], "strength": "weak"}],
+        )
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["sintesi_caso"], "Sintesi tollerata.")
         self.assertEqual(result["risoluzione_entita"][0]["confidenza"], 0.4)
 
-    def test_fast_lotteria_esempio_score_breakdown_coherent(self):
+    def test_fast_qzxlotteria_score_breakdown_coherent(self):
         report = clean_fast_report()
         report.update({
-            "target": "lotteria-esempio.com",
+            "target": "qzxlotteria.com",
             "site_findings": [
                 {"code": "ENT_NO_ENTITY", "severity": "high", "confidence": "medium-high"},
                 {"code": "WEB_LEGAL_THIN", "severity": "high", "confidence": "high"},
                 {"code": "INF_TYPO_REGISTERED", "severity": "low", "confidence": "low"},
                 {"code": "WEB_NOINDEX", "severity": "medium", "confidence": "high"},
             ],
-            "similar_domains": {"registered_found": [{"domain": "lotteria-esempio.info", "resolved_ip": "93.184.216.34"}]},
+            "similar_domains": {"registered_found": [{"domain": "qzxlotteria.info", "resolved_ip": "93.184.216.34"}]},
         })
         verdict = compute_verdict(report)
         self.assertEqual(verdict["verdict"], "DA VERIFICARE")

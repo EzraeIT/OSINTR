@@ -28,12 +28,15 @@ from __future__ import annotations
 
 import csv
 import io
+import copy
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
+from ..analysis.watchlist import assess_watchlist_candidate
 from ..ports.http import HttpClient
 from ._common import (
     SourceResult,
@@ -71,7 +74,7 @@ def _host(value: str) -> str:
     return (parsed.hostname or "").removeprefix("www.").rstrip(".")
 
 
-def _row_matches(row: Mapping[str, str], query_norm: str, query_host: str) -> bool:
+def _row_match_basis(row: Mapping[str, str], query_norm: str, query_host: str) -> str:
     websites = " ".join(
         str(row.get(key) or "")
         for key in ("ae_website", "ae_website_platform")
@@ -79,7 +82,7 @@ def _row_matches(row: Mapping[str, str], query_norm: str, query_host: str) -> bo
     if query_host:
         hosts = {_host(part) for part in re.split(r"[|;\s]+", websites) if part}
         if query_host in hosts:
-            return True
+            return "domain_exact"
     if query_norm and len(query_norm) >= 4:
         names = _norm(
             " ".join(
@@ -91,17 +94,24 @@ def _row_matches(row: Mapping[str, str], query_norm: str, query_host: str) -> bo
         # almeno due parole o lunghe: "bank" da solo non deve
         # agganciare ogni banca del registro.
         if query_norm == names:
-            return True
+            return "name_exact"
         if (" " in query_norm or len(query_norm) >= 8) and (
             f" {query_norm} " in f" {names} "
         ):
-            return True
+            return "name_substring"
         if query_host and _norm(query_host.split(".")[0]) == names:
-            return True
-    return False
+            return "domain_label"
+    return ""
 
 
-def _public_row(row: Mapping[str, str], kind: str) -> dict[str, Any]:
+def _row_matches(row: Mapping[str, str], query_norm: str, query_host: str) -> bool:
+    return bool(_row_match_basis(row, query_norm, query_host))
+
+
+def _public_row(
+    row: Mapping[str, str], kind: str, *, query: str = "",
+    match_basis: str = "",
+) -> dict[str, Any]:
     out: dict[str, Any] = {
         "name": (row.get("ae_lei_name") or "").strip(),
         "commercial_name": (row.get("ae_commercial_name") or "").strip(),
@@ -110,6 +120,37 @@ def _public_row(row: Mapping[str, str], kind: str) -> dict[str, Any]:
         "website": (row.get("ae_website") or "").strip(),
         "lei": (row.get("ae_lei") or "").strip(),
     }
+    out["match_basis"] = match_basis
+    assessment = assess_watchlist_candidate(
+        query,
+        {
+            "name": out["name"] or out["commercial_name"],
+            "aliases": [out["commercial_name"]],
+            "category": "watchlist",
+            "type": "organizzazione",
+            "countries": [out["home_member_state"]],
+            "identifiers": (
+                [{"type": "lei", "value": out["lei"]}] if out["lei"] else []
+            ),
+        },
+        entity_type="organizzazione",
+    )
+    if match_basis == "domain_exact":
+        assessment = {
+            **assessment, "classification": "corroborated",
+            "match_strength": "corroborated", "points": 40,
+            "corroboration": [*assessment["corroboration"], "dominio esatto"],
+        }
+    elif match_basis in {"name_substring", "domain_label"}:
+        assessment = {
+            **assessment, "classification": "weak_homonymy",
+            "match_strength": "weak_homonymy", "points": 0,
+        }
+    elif assessment["classification"] in {"probable", "corroborated"}:
+        assessment = {**assessment, "points": 40}
+    elif assessment["classification"] == "possible":
+        assessment = {**assessment, "points": 20}
+    out["assessment"] = assessment
     if kind == "authorized":
         out["authorization_date"] = (
             row.get("ac_authorisationNotificationDate") or ""
@@ -131,10 +172,19 @@ class RegulatorsSource:
     http: HttpClient
     config: RegulatorsConfig = field(default_factory=RegulatorsConfig)
     _cache: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    _lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
 
     def _load(self, url: str) -> list[dict[str, str]] | SourceResult:
+        # Lock sull'intero load: due thread non scaricano due volte lo
+        # stesso registro; copie difensive contro mutazioni del caller.
+        with self._lock:
+            return self._load_locked(url)
+
+    def _load_locked(self, url: str) -> list[dict[str, str]] | SourceResult:
         if url in self._cache:
-            return self._cache[url]
+            return copy.deepcopy(self._cache[url])
         response = get_response(self.http, url)
         failure = http_failure(SOURCE_ID, response)
         if failure is not None:
@@ -152,7 +202,7 @@ class RegulatorsSource:
                 "registro ESMA scaricato ma formato inatteso: "
                 "colonne ae_* assenti, verifica manuale su esma.europa.eu",
             )
-        self._cache[url] = rows
+        self._cache[url] = copy.deepcopy(rows)
         return rows
 
     def search(self, query: str) -> SourceResult[dict[str, Any]]:
@@ -169,12 +219,18 @@ class RegulatorsSource:
         if isinstance(non_compliant_rows, SourceResult):
             return non_compliant_rows
         authorized = [
-            _public_row(row, "authorized")
+            _public_row(
+                row, "authorized", query=query,
+                match_basis=_row_match_basis(row, query_norm, query_host),
+            )
             for row in authorized_rows
             if _row_matches(row, query_norm, query_host)
         ][: self.config.max_matches]
         non_compliant = [
-            _public_row(row, "non_compliant")
+            _public_row(
+                row, "non_compliant", query=query,
+                match_basis=_row_match_basis(row, query_norm, query_host),
+            )
             for row in non_compliant_rows
             if _row_matches(row, query_norm, query_host)
         ][: self.config.max_matches]

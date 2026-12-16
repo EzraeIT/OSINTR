@@ -16,7 +16,7 @@ class ComandiMd(unittest.TestCase):
                 for g,gp in a.choices.items():
                     for b in gp._actions:
                         if isinstance(b,argparse._SubParsersAction): groups[g]=b.choices
-        self.assertEqual(sum(len(v) for v in groups.values()),135)
+        self.assertEqual(sum(len(v) for v in groups.values()),143)
         for g,choices in groups.items():
             for n in choices: self.assertIn(f'`{g} {n}`',text)
         examples=re.findall(r'`(osintr [^`]+)`',text)

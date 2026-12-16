@@ -158,7 +158,7 @@ class TestHttpFailureTranslation(unittest.TestCase):
         self.assertIn("chiave non valida", res.status.error or "")
 
     def test_additional_scan_engines_aggrega_italiano(self):
-        # Come nei JSON ESEMPIO: censys + netlas in errore finiscono in un
+        # Come nei JSON QZX: censys + netlas in errore finiscono in un
         # unico messaggio aggregato, che ora deve essere italiano.
         http = FakeHttp()
         http.add(

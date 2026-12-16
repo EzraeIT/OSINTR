@@ -1,7 +1,7 @@
 """Test del pivot automatico: estrazione, cascata, budget, verdetto rete.
 
 Nessuna rete: gli scanner sono finti e i dati sono fixture strutturate
-come i report reali (caso tipo cripto-esempio: dominio -> NIF PT -> societa';
+come i report reali (caso sintetico tipo alfacripto: dominio -> NIF PT -> societa';
 societa' BR -> soci/telefono -> altra societa' con stesso telefono).
 """
 
@@ -31,7 +31,7 @@ DOMAIN_REPORT = {
     "http_fingerprint": {
         "emails_found": ["contatti@esempio-cripto.com", "abuse@namecheap.com"],
         "phones_found": ["+39 351 000 0000"],
-        "company_ids_found": {"piva": ["PT500000000"]},
+        "company_ids_found": {"piva": ["PT512345678"]},
         "crypto_addresses_found": {
             "tron": ["TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj"]
         },
@@ -47,12 +47,12 @@ DOMAIN_REPORT = {
 }
 
 NIF_REPORT = {
-    "target": "500000000",
+    "target": "512345678",
     "type": "nif_pt",
     "verdict": verdict("DA VERIFICARE", 5),
     "company_registry": {
         "name": "ESEMPIO CRIPTO, UNIPESSOAL, LDA",
-        "nif": "500000000",
+        "nif": "512345678",
     },
     "linked_people": [],
 }
@@ -64,7 +64,7 @@ CNPJ_A = {
     "company_registry": {
         "razao_social": "ESEMPIO PARTICIPACOES LTDA",
         "cnpj": "44.555.666/0001-81",
-        "ddd_telefone_1": "8530000001",
+        "ddd_telefone_1": "8540000001",
         "email": "contato@exemplo.com.br",
         "qsa": [
             {"nome": "Ana Exemplo Lima", "qualificacao": "Administrador"},
@@ -80,13 +80,13 @@ CNPJ_B = {
     "company_registry": {
         "razao_social": "ESEMPIO FINANCEIRA LTDA",
         "cnpj": "55.666.777/0001-81",
-        "ddd_telefone_1": "8530000001",
+        "ddd_telefone_1": "8540000001",
         "qsa": [{"nome": "Ana Exemplo Lima", "qualificacao": "Administrador"}],
     },
 }
 
 PHONE_REPORT = {
-    "target": "+558530000001",
+    "target": "+558540000001",
     "type": "phone",
     "verdict": verdict("DA VERIFICARE", 0),
     "registry_pivot": {
@@ -103,7 +103,7 @@ class ExtractEntitiesTests(unittest.TestCase):
         by_type = {}
         for entity in entities:
             by_type.setdefault(entity.type, []).append(entity)
-        self.assertEqual(by_type["nif_pt"][0].value, "500000000")
+        self.assertEqual(by_type["nif_pt"][0].value, "512345678")
         self.assertEqual(by_type["nif_pt"][0].confidence, "alta")
         self.assertTrue(by_type["nif_pt"][0].reason)
         self.assertEqual(by_type["nif_pt"][0].from_target, "esempio-cripto.com")
@@ -139,7 +139,7 @@ class ExtractEntitiesTests(unittest.TestCase):
                 self.assertEqual(entity.strength, "debole")
                 self.assertIn("omonimia", entity.reason)
         phones = [e.value for e in entities if e.type == "phone"]
-        self.assertIn("+558530000001", phones)
+        self.assertIn("+558540000001", phones)
         # La societa' stessa non si auto-pivota.
         self.assertNotIn(
             entity_key("cnpj", "44555666000181"),
@@ -168,28 +168,28 @@ class PivotEngineTests(unittest.TestCase):
         config = PivotConfig(target_timeout=0, **config_kwargs)
         return PivotEngine(scanner=scanner, config=config), calls
 
-    def test_cripto_esempio_like_cascade_domain_to_nif(self):
+    def test_alfacripto_like_cascade_domain_to_nif(self):
         reports = {
             "esempio-cripto.com": DOMAIN_REPORT,
-            "500000000": NIF_REPORT,
+            "512345678": NIF_REPORT,
         }
         engine, calls = self.make_engine(reports, depth=1, max_targets=10)
         result = engine.run(["esempio-cripto.com"])
         scanned = [node["target"] for node in result["nodes"]]
-        self.assertIn("500000000", scanned)
+        self.assertIn("512345678", scanned)
         # Identificatori forti prima delle persone/username.
-        self.assertLess(scanned.index("500000000"), scanned.index("EsempioCripto"))
+        self.assertLess(scanned.index("512345678"), scanned.index("EsempioCripto"))
         edges = {(e["from"], e["to"]) for e in result["edges"]}
-        self.assertIn(("esempio-cripto.com", "500000000"), edges)
+        self.assertIn(("esempio-cripto.com", "512345678"), edges)
         self.assertEqual(result["network_verdict"]["verdict"], "SOSPETTO")
         tree = render_pivot_tree(result)
         self.assertIn("VERDETTO DI RETE: SOSPETTO", tree)
-        self.assertIn("500000000", tree)
+        self.assertIn("512345678", tree)
 
     def test_company_phone_links_second_company_via_correlation(self):
         reports = {
             "44.555.666/0001-81": CNPJ_A,
-            "+558530000001": PHONE_REPORT,
+            "+558540000001": PHONE_REPORT,
             "55.666.777/0001-81": CNPJ_B,
         }
         engine, _ = self.make_engine(reports, depth=2, max_targets=10)
@@ -227,7 +227,7 @@ class PivotEngineTests(unittest.TestCase):
 
     def test_budget_max_targets_and_depth(self):
         engine, _ = self.make_engine(
-            {"esempio-cripto.com": DOMAIN_REPORT, "500000000": NIF_REPORT},
+            {"esempio-cripto.com": DOMAIN_REPORT, "512345678": NIF_REPORT},
             depth=2,
             max_targets=2,
         )
@@ -261,12 +261,12 @@ class PivotEngineTests(unittest.TestCase):
     def test_failure_does_not_block_cascade(self):
         reports = {
             "esempio-cripto.com": DOMAIN_REPORT,
-            "500000000": RuntimeError("registro non raggiungibile"),
+            "512345678": RuntimeError("registro non raggiungibile"),
         }
         engine, _ = self.make_engine(reports, depth=1, max_targets=10)
         result = engine.run(["esempio-cripto.com"])
         statuses = {node["target"]: node["status"] for node in result["nodes"]}
-        self.assertEqual(statuses["500000000"], "error")
+        self.assertEqual(statuses["512345678"], "error")
         self.assertGreater(result["stats"]["scanned_ok"], 1)
 
     def test_type_caps(self):

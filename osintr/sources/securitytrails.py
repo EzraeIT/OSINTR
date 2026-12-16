@@ -9,7 +9,7 @@ Cosa fa: sottodomini attuali di un dominio, storia DNS (record A/AAAA
 con primo/ultimo avvistamento) e WHOIS attuale/storico. La storia DNS
 e' informativa: un cambio di IP o di registrar non prova da solo un
 cambio di proprieta' o un abuso, ma aiuta a ricostruire la vita di un
-dominio (utile, es., per i domini ESEMPIO registrati prima della
+dominio (utile, es., per i domini QZX registrati prima della
 costituzione delle societa').
 
 Regole seguite da questo modulo, come gli altri provider con chiave:

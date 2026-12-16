@@ -11,7 +11,7 @@ class Regression0142(unittest.TestCase):
             time.sleep(1)
             return {"target":value,"type":typ,"verdict":{"verdict":"PULITO","score":0}}
         eng=PivotEngine(scanner=scanner,config=PivotConfig(depth=0,max_targets=1,seed_timeout=0.25,target_timeout=0.1,progress_interval=0.05,workers=1),progress=messages.append,persist_scan=lambda v,d: persisted.append(d) or {"report_json":"x.json"})
-        out=eng.run(["cripto-esempio.com"])
+        out=eng.run(["alfacripto.com"])
         self.assertEqual(out["nodes"][0]["status"],"partial")
         self.assertEqual(out["stats"]["scanned_partial"],1); self.assertEqual(out["stats"]["scanned_error"],0)
         self.assertEqual(out["network_verdict"]["verdict"],"SOSPETTO")

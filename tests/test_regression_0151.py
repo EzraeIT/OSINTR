@@ -11,7 +11,7 @@ from osintr.sources.archived_homepage import archived_homepage
 from osintr.sources.web_content import WebContentSources
 
 
-ESEMPIO_CNPJS = [
+CASO_CNPJS = [
     "11222333000181",
     "55666777000181",
     "66777888000181",
@@ -41,10 +41,10 @@ class FakeHttp:
 
 class TestRegression0151(unittest.TestCase):
     def test_cnpj_non_formattati_prima_telefono(self):
-        for cnpj in ESEMPIO_CNPJS:
+        for cnpj in CASO_CNPJS:
             self.assertEqual(classify_target(cnpj), "cnpj", cnpj)
         self.assertEqual(classify_target("11.222.333/0001-81"), "cnpj")
-        self.assertEqual(classify_target("+393330000000"), "phone")
+        self.assertEqual(classify_target("+393330000001"), "phone")
         self.assertEqual(
             extract_company_ids("CNPJ 55666777000181 falso 12345678901234"),
             {"cnpj": ["55666777000181"]},
@@ -57,11 +57,11 @@ class TestRegression0151(unittest.TestCase):
                 "company_registry": {
                     "found": True,
                     "cnpj": "11222333000181",
-                    "razao_social": "LOTTERIA ESEMPIO LTDA",
-                    "ddd_telefone_1": "8530000001",
+                    "razao_social": "QZX LOTTERIA LTDA",
+                    "ddd_telefone_1": "8540000001",
                     "email": "contato@example.br",
                     "endereco": "Rua Exemplo, 1000, Fortaleza, CE, 60000000",
-                    "socios": [{"nome": "Mario Esempio", "qualificacao": "Socio"}],
+                    "socios": [{"nome": "Marco Sintetico", "qualificacao": "Socio"}],
                 },
             },
             "33444555000181": {
@@ -69,16 +69,16 @@ class TestRegression0151(unittest.TestCase):
                 "company_registry": {
                     "found": True,
                     "cnpj": "33444555000181",
-                    "razao_social": "LOTTERIA ESEMPIO EXEMPLO SPE LTDA",
-                    "ddd_telefone_1": "(85) 3000-0001",
+                    "razao_social": "QZX LOTTERIA EXEMPLO SPE LTDA",
+                    "ddd_telefone_1": "(85) 4000-0001",
                     "endereco": "Rua Exemplo 1000 Fortaleza CE 60000000",
-                    "socios": [{"nome": "Mario Esempio", "qualificacao": "Socio"}],
+                    "socios": [{"nome": "Marco Sintetico", "qualificacao": "Socio"}],
                 },
             },
-            "banca-esempio.com.br": {
+            "qzxbank.com.br": {
                 "type": "domain",
                 "http_fingerprint": {
-                    "final_url": "https://www.banca-esempio.com.br/",
+                    "final_url": "https://www.qzxbank.com.br/",
                     "company_ids_found": {"cnpj": ["55.666.777/0001-81"]},
                     "emails_found": ["contato@example.br"],
                 },
@@ -87,11 +87,11 @@ class TestRegression0151(unittest.TestCase):
                         "55.666.777/0001-81": {
                             "registry": {
                                 "cnpj": "55666777000181",
-                                "razao_social": "ESEMPIO INTERMEDIACAO FINANCEIRA LTDA",
-                                "ddd_telefone_1": "8530000001",
+                                "razao_social": "QZX INTERMEDIACAO FINANCEIRA LTDA",
+                                "ddd_telefone_1": "8540000001",
                                 "socios": [
                                     {
-                                        "nome_socio": "Mario Esempio",
+                                        "nome_socio": "Marco Sintetico",
                                         "qualificacao_socio": "Administrador",
                                     }
                                 ],
@@ -105,10 +105,10 @@ class TestRegression0151(unittest.TestCase):
                 "company_registry": {
                     "found": True,
                     "cnpj": "55666777000181",
-                    "razao_social": "ESEMPIO INTERMEDIACAO FINANCEIRA LTDA",
-                    "ddd_telefone_1": "8530000001",
+                    "razao_social": "QZX INTERMEDIACAO FINANCEIRA LTDA",
+                    "ddd_telefone_1": "8540000001",
                     "socios": [
-                        {"nome": "Mario Esempio", "qualificacao": "Administrador"}
+                        {"nome": "Marco Sintetico", "qualificacao": "Administrador"}
                     ],
                 },
             },
@@ -128,7 +128,7 @@ class TestRegression0151(unittest.TestCase):
         self.assertTrue(all(item.get("provenance") for item in correlations))
         self.assertTrue(all(item.get("reason") for item in correlations))
 
-    def test_calibrazione_lotteria_esempio_e_cripto_esempio(self):
+    def test_calibrazione_qzxlotteria_e_alfacripto(self):
         base = {
             "type": "domain",
             "source_status": {
@@ -152,7 +152,7 @@ class TestRegression0151(unittest.TestCase):
         }
         qzx = dict(
             base,
-            target="lotteria-esempio.com",
+            target="qzxlotteria.com",
             site_findings=[
                 {"code": "ENT_NO_ENTITY", "severity": "high", "confidence": "medium-high"},
                 {"code": "WEB_LEGAL_THIN", "severity": "high", "confidence": "high"},
@@ -174,7 +174,7 @@ class TestRegression0151(unittest.TestCase):
                     {"bucket": "leaks.logs"},
                 ],
             },
-            similar_domains={"registered_found": [{"domain": "lotteria-esempio.net"}]},
+            similar_domains={"registered_found": [{"domain": "qzxlotteria.net"}]},
         )
         verdict = compute_verdict(qzx)
         self.assertEqual(verdict["verdict"], "SOSPETTO")
@@ -186,10 +186,10 @@ class TestRegression0151(unittest.TestCase):
 
         word = dict(
             base,
-            target="cripto-esempio.com",
+            target="alfacripto.com",
             abuseipdb={"abuse_confidence_score": 0, "isp": "Cloudflare"},
             darkweb={"count": 1, "results": [{"bucket": "whois"}]},
-            similar_domains={"registered_found": [{"domain": "cripto-esempio.net"}]},
+            similar_domains={"registered_found": [{"domain": "alfacripto.net"}]},
         )
         verdict = compute_verdict(word)
         self.assertEqual(verdict["verdict"], "DA VERIFICARE")

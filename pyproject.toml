@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "osintr"
-version = "0.18.11"
+version = "0.18.40"
 description = "Strumento OSINT in Python con verdetto motivato: domini, email, telefoni, username, societa', wallet crypto, registri societari e regolatori"
 readme = "README.md"
 license = { text = "MIT" }
-authors = [{ name = "l'utente Carollo (EzraeIT)" }]
+authors = [{ name = "Giorgio Carollo (EzraeIT)" }]
 requires-python = ">=3.10"
 keywords = ["osint", "due-diligence", "verdict", "company-registry", "mica", "consob"]
 classifiers = [
@@ -26,11 +26,13 @@ dependencies = []
 [project.optional-dependencies]
 pdf = ["reportlab"]
 phone = ["phonenumbers"]
+media = ["pypdf", "exifread"]
 # Librerie opzionali di precisione: senza, fallback stdlib sempre attivo.
 # rapidfuzz ha parti compilate (su iSH/Alpine puo' non installarsi).
 libs = ["dnspython", "tldextract", "phonenumbers", "beautifulsoup4", "soupsieve>=2.6,<3", "python-dateutil>=2.8.1,<4", "rapidfuzz", "networkx"]
 email-tools = ["holehe", "socialscan", "python-dateutil>=2.8.1,<4"]
-all = ["reportlab", "dnspython", "tldextract", "phonenumbers", "beautifulsoup4", "soupsieve>=2.6,<3", "python-dateutil>=2.8.1,<4", "rapidfuzz", "networkx", "holehe", "socialscan", "python-dateutil>=2.8.1,<4"]
+username-tools = ["maigret", "sherlock-project"]
+all = ["reportlab", "pypdf", "exifread", "dnspython", "tldextract", "phonenumbers", "beautifulsoup4", "soupsieve>=2.6,<3", "python-dateutil>=2.8.1,<4", "rapidfuzz", "networkx", "holehe", "socialscan", "maigret", "sherlock-project"]
 
 [project.scripts]
 osintr = "osintr.cli:main"
@@ -41,3 +43,22 @@ Repository = "https://github.com/EzraeIT/OSINTR"
 
 [tool.setuptools.packages.find]
 include = ["osintr*"]
+
+[tool.setuptools.package-data]
+"osintr.radio" = ["README.md"]
+
+# Lint mirato anti-bug (niente regole cosmetiche): gli stessi controlli
+# oggettivi sono applicati senza dipendenze da
+# tests/test_code_quality_01834.py, cosi' valgono anche dove ruff/mypy
+# non sono installati (iPhone/iSH).
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "F401", "B006", "B008", "E711", "E712"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_configs = true

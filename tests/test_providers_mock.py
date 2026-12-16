@@ -5,7 +5,7 @@ viene testato in due stati — senza chiave deve restituire ``skipped``,
 con chiave fittizia + ``FakeHttp`` deve parsare una risposta simulata.
 Le chiavi usate qui sono stringhe fittizie ("TEST-KEY") e non valgono
 contro i servizi reali: nessun connettore è testabile contro il servizio
-reale finché Analista non inserisce le sue chiavi (vedi PROVIDER_KEYS.md).
+reale finché Giorgio non inserisce le sue chiavi (vedi PROVIDER_KEYS.md).
 """
 
 from __future__ import annotations
@@ -282,7 +282,7 @@ class TestGeminiAndRegistriesMock(unittest.TestCase):
         )
         res = RegistrySources(http).opensanctions("Example", FAKE_KEY)
         self.assertTrue(res.ok)
-        self.assertEqual(res.data[0]["name"], "Example Ltd")
+        self.assertEqual(res.data["matches"][0]["name"], "Example Ltd")
 
 
 class TestNoKeyServicesMock(unittest.TestCase):

@@ -67,14 +67,18 @@ class PublicWebSources:
         if match is None or not isinstance(data, dict) or "results" not in data:
             return result
         host = match.group(1).lower().rstrip("/")
+        def _item_host(item: Any) -> str:
+            try:
+                return (
+                    urllib.parse.urlsplit(item.get("url", "")).hostname or ""
+                ).lower()
+            except (ValueError, AttributeError):
+                return ""
+
         kept = [
             item
             for item in data["results"]
-            if (urllib.parse.urlsplit(item.get("url", "")).hostname or "").lower()
-            == host
-            or (urllib.parse.urlsplit(item.get("url", "")).hostname or "")
-            .lower()
-            .endswith("." + host)
+            if _item_host(item) == host or _item_host(item).endswith("." + host)
         ]
         dropped = len(data["results"]) - len(kept)
         if dropped:
@@ -122,12 +126,16 @@ class PublicWebSources:
                         },
                     )
                 last_error = f"DuckDuckGo (html) status {response_status(response)}"
-                if response_status(response) not in (429, 202):
+                # 429: mai retry immediato sullo stesso motore, si passa
+                # al fallback. 202/503 transitori: attesa con backoff
+                # anche se retry_delay e' 0 (niente raffica immediata).
+                if response_status(response) not in (202, 503):
                     break
             except Exception as exc:
                 last_error = str(exc)
-            if attempt < self.config.max_retries and self.config.retry_delay:
-                time.sleep(self.config.retry_delay * (2**attempt))
+            if attempt < self.config.max_retries:
+                delay = self.config.retry_delay or 0.5
+                time.sleep(delay * (2**attempt))
 
         try:
             response = get_response(

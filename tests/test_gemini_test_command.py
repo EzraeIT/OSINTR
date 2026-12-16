@@ -52,7 +52,7 @@ class TestGeminiTestCommand(unittest.TestCase):
         self._old_key = os.environ.pop("GOOGLE_API_KEY", None)
         # Directory di config vuota: il test non deve dipendere dalla
         # config reale del VM (~/.osintr/config.json puo' contenere la
-        # chiave vera di Analista).
+        # chiave vera di Giorgio).
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.config = Config(directory=self._tmp.name)

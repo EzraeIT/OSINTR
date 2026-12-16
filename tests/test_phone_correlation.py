@@ -1,13 +1,13 @@
 """Correlazione telefonica: normalizzazione e confronto con i registri.
 
-Caso esatto dell'indagine ESEMPIO: il telefono +558530000001 è il numero
-registrato (``ddd_telefone_1`` = "8530000001") di 123 EXEMPLO PARTICIPACOES
-LTDA (44.555.666/0001-81) e LOTTERIA ESEMPIO EXEMPLO SPE LTDA (33.444.555/0001-81).
+Caso esatto dell'indagine QZX: il telefono +558540000001 è il numero
+registrato (``ddd_telefone_1`` = "8540000001") di 123 EXEMPLO PARTICIPACOES
+LTDA (44.555.666/0001-81) e QZX LOTTERIA EXEMPLO SPE LTDA (33.444.555/0001-81).
 Prima della correzione la correlazione lo perdeva perché confrontava la
 stringa grezza del target con campi di registro mai letti.
 
 Solo dati sintetici che replicano la forma dei report reali; nessun dato
-personale reale oltre a quello già pubblico nell'indagine ESEMPIO.
+personale reale oltre a quello già pubblico nell'indagine QZX.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ from osintr.analysis.correlation import (
     registry_phones,
 )
 
-PHONE = "+558530000001"
-OTHER_PHONE = "+5585990000002"
+PHONE = "+558540000001"
+OTHER_PHONE = "+5585999990002"
 CNPJ_369 = "44.555.666/0001-81"
 CNPJ_CEARA_SPE = "33.444.555/0001-81"
 CNPJ_SPE = "22.333.444/0001-81"
@@ -67,16 +67,16 @@ def _phone_report(phone):
 
 class TestPhoneNormalization(unittest.TestCase):
     def test_normalize_phone_strips_formatting(self):
-        self.assertEqual(normalize_phone("+55 85 3000-0001"), "558530000001")
-        self.assertEqual(normalize_phone("(85) 3000-0001"), "8530000001")
+        self.assertEqual(normalize_phone("+55 85 4000-0001"), "558540000001")
+        self.assertEqual(normalize_phone("(85) 4000-0001"), "8540000001")
         self.assertEqual(normalize_phone(""), "")
 
     def test_canonical_phone_matches_target_and_registry(self):
         # Il target (+55...) e il registro (senza prefisso) diventano uno.
-        self.assertEqual(canonical_phone(PHONE), "558530000001")
-        self.assertEqual(canonical_phone("8530000001"), "558530000001")
+        self.assertEqual(canonical_phone(PHONE), "558540000001")
+        self.assertEqual(canonical_phone("8540000001"), "558540000001")
         self.assertEqual(
-            canonical_phone(PHONE), canonical_phone("8530000001")
+            canonical_phone(PHONE), canonical_phone("8540000001")
         )
 
     def test_canonical_phone_mobile_11_digits(self):
@@ -93,16 +93,16 @@ class TestPhoneNormalization(unittest.TestCase):
 
 class TestRegistryPhones(unittest.TestCase):
     def test_reads_ddd_telefone_1(self):
-        report = _cnpj_report(CNPJ_369, "123 EXEMPLO PARTICIPACOES LTDA", "8530000001")
-        self.assertEqual(registry_phones(report), {"558530000001"})
+        report = _cnpj_report(CNPJ_369, "123 EXEMPLO PARTICIPACOES LTDA", "8540000001")
+        self.assertEqual(registry_phones(report), {"558540000001"})
 
     def test_ignores_placeholder_phone(self):
-        report = _cnpj_report(CNPJ_SPE, "LOTTERIA ESEMPIO SPE LTDA", "000000000000")
+        report = _cnpj_report(CNPJ_SPE, "QZX LOTTERIA SPE LTDA", "000000000000")
         self.assertEqual(registry_phones(report), set())
 
     def test_no_phone_field(self):
         self.assertEqual(
-            registry_phones(_cnpj_report(CNPJ_SPE, "LOTTERIA ESEMPIO SPE LTDA")), set()
+            registry_phones(_cnpj_report(CNPJ_SPE, "QZX LOTTERIA SPE LTDA")), set()
         )
 
 
@@ -114,33 +114,33 @@ class TestSyntheticPhoneCorrelation(unittest.TestCase):
             CNPJ_369: _cnpj_report(
                 CNPJ_369,
                 "123 EXEMPLO PARTICIPACOES LTDA",
-                "8530000001",
-                [("ANA ESEMPIO LIMA", "Sócio-Administrador")],
+                "8540000001",
+                [("ANA SYNTHETICA LIMA SILVA", "Sócio-Administrador")],
             ),
             CNPJ_CEARA_SPE: _cnpj_report(
                 CNPJ_CEARA_SPE,
-                "LOTTERIA ESEMPIO EXEMPLO SPE LTDA",
-                "8530000001",
-                [("ANA ESEMPIO LIMA", "Sócio-Administrador")],
+                "QZX LOTTERIA EXEMPLO SPE LTDA",
+                "8540000001",
+                [("ANA SYNTHETICA LIMA SILVA", "Sócio-Administrador")],
             ),
             CNPJ_SPE: _cnpj_report(
                 CNPJ_SPE,
-                "LOTTERIA ESEMPIO SPE LTDA",
+                "QZX LOTTERIA SPE LTDA",
                 "000000000000",
-                [("ANA ESEMPIO LIMA", "Sócio-Administrador")],
+                [("ANA SYNTHETICA LIMA SILVA", "Sócio-Administrador")],
             ),
         }
 
     def test_phone_target_is_strong_fingerprint(self):
         strong, _ = extract_fingerprints(PHONE, _phone_report(PHONE))
-        self.assertIn(("Telefono", "558530000001"), strong)
+        self.assertIn(("Telefono", "558540000001"), strong)
 
     def test_phone_links_target_to_both_companies(self):
         correlations = find_correlations(self._reports())
         phone = [
             c
             for c in correlations
-            if c["type"] == "Telefono" and c["value"] == "558530000001"
+            if c["type"] == "Telefono" and c["value"] == "558540000001"
         ]
         self.assertEqual(len(phone), 1)
         self.assertEqual(phone[0]["strength"], "strong")

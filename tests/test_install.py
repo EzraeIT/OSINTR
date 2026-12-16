@@ -64,7 +64,7 @@ FAKE_PYTHON_VENV_PIP_FAIL = """#!/bin/sh
 REAL=__REAL_PYTHON__
 if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then exit 1; fi
 if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then exit 1; fi
-exec "$REAL" "$@"
+exec "$REAL" -S "$@"
 """
 
 # Python finto: venv non creabile, pip presente ma "-m pip install"
@@ -73,7 +73,8 @@ FAKE_PYTHON_PIP_INSTALL_FAIL = """#!/bin/sh
 REAL=__REAL_PYTHON__
 if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then exit 1; fi
 if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "install" ]; then exit 1; fi
-exec "$REAL" "$@"
+if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then echo "pip 0.0-finto"; exit 0; fi
+exec "$REAL" -S "$@"
 """
 
 # Python finto: venv non creabile, ma "-m pip install <pacchetto>"
@@ -88,6 +89,7 @@ exec "$REAL" "$@"
 FAKE_PYTHON_PIP_STUB = """#!/bin/sh
 REAL=__REAL_PYTHON__
 if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then exit 1; fi
+if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" != "install" ]; then echo "pip 0.0-finto"; exit 0; fi
 if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "install" ]; then
   for _a in "$@"; do _pkg="$_a"; done
   case "$_pkg" in */*) : ;; *) printf 'STUB = 1\\n' > "./${_pkg}.py" ;; esac
@@ -95,7 +97,7 @@ if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "install" ]; then
   case "$_pkg" in *theHarvester*) mkdir -p ./theHarvester; printf 'STUB = 1\\n' > ./theHarvester/__init__.py; printf 'STUB = 1\\n' > ./theHarvester/__main__.py; _dir=$(dirname "$0"); printf '#!/bin/sh\\necho theHarvester-help\\n' > "$_dir/theHarvester"; chmod +x "$_dir/theHarvester" ;; esac
   exit 0
 fi
-exec "$REAL" "$@"
+exec "$REAL" -S "$@"
 """
 
 # Python finto troppo vecchio: ogni controllo di versione fallisce.
@@ -146,8 +148,9 @@ class InstallTest(unittest.TestCase):
         fake_dir.mkdir(exist_ok=True)
         path = fake_dir / name
         # Delega all'interprete che esegue i test (in CI il 3.10/3.12
-        # della matrice), non al python3 di sistema del runner: cosi'
-        # moduli gia' installati sul runner non falsano gli esiti.
+        # della matrice) con -S: niente site-packages, cosi' moduli
+        # gia' installati (venv locale o runner) non falsano gli esiti;
+        # i moduli finti nella cwd del progetto restano visibili.
         content = content.replace("__REAL_PYTHON__", sys.executable)
         path.write_text(content, encoding="utf-8")
         path.chmod(0o755)

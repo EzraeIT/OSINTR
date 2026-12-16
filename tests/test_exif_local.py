@@ -172,17 +172,19 @@ class TestExtractExifFromBytes(unittest.TestCase):
     def test_not_an_image_raises_italian(self):
         with self.assertRaises(ValueError) as ctx:
             extract_exif_from_bytes(b"questo non e' un file immagine")
-        self.assertIn("non è un'immagine JPEG valida", str(ctx.exception))
+        self.assertIn("non è un'immagine supportata", str(ctx.exception))
 
     def test_empty_bytes_raises(self):
         with self.assertRaises(ValueError):
             extract_exif_from_bytes(b"")
 
     def test_png_without_exif_raises_italian(self):
+        # PNG e' supportato (chunk eXIf/testi): senza metadati l'errore
+        # dichiara l'assenza, non un formato non supportato.
         png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
         with self.assertRaises(ValueError) as ctx:
             extract_exif_from_bytes(png)
-        self.assertIn("JPEG", str(ctx.exception))
+        self.assertIn("nessun metadato EXIF", str(ctx.exception))
 
 
 class TestExtractExifFromFile(unittest.TestCase):
@@ -231,7 +233,8 @@ class TestExifToPositionRecord(unittest.TestCase):
         self.assertEqual(
             set(info),
             {"latitude", "longitude", "timestamp", "date_taken", "accuracy_m",
-             "reliability", "reliability_label", "source", "gps_maps_link"},
+             "reliability", "reliability_label", "source", "gps_maps_link",
+             "timezone_assumed_utc"},
         )
 
     def test_no_gps_raises_italian(self):

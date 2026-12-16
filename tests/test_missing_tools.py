@@ -4,7 +4,7 @@ socialscan.
 Verifica con mock la rilevazione di ogni strumento e il controllo del
 doctor (``osintr --doctor``), e — solo se lo strumento e' davvero
 installato in questo ambiente — l'invocazione reale: ``whois
---version``, ``analyze_phone`` sul numero ESEMPIO +558530000001 e il
+--version``, ``analyze_phone`` sul numero QZX +558540000001 e il
 parsing dell'output di holehe. I test live sono ``skip`` (non
 fallimento) sulle macchine dove lo strumento manca: e' il doctor a
 segnalarlo, non la suite.
@@ -32,7 +32,7 @@ from osintr.testing.fakes import FakeHttp
 ALL_PRESENT = {key: True for key, _desc, _remedy in EXTERNAL_TOOLS}
 ALL_MISSING = {key: False for key, _desc, _remedy in EXTERNAL_TOOLS}
 
-ESEMPIO_PHONE = "+558532680000"
+CASO_PHONE = "+558540000001"
 
 
 def _runtime():
@@ -224,16 +224,20 @@ class TestDoctorExternalTools(unittest.TestCase):
     "phonenumbers non installata in questo ambiente",
 )
 class TestPhoneLive(unittest.TestCase):
-    """Validazione live del numero ESEMPIO (richiede phonenumbers)."""
+    """Validazione live del numero QZX (richiede phonenumbers)."""
 
-    def test_numero_esempio_valido(self):
-        result = analyze_phone(ESEMPIO_PHONE)
+    def test_numero_caso_valido(self):
+        result = analyze_phone(CASO_PHONE)
         self.assertNotIn("error", result)
         self.assertTrue(result["valid"])
         self.assertTrue(result["possible"])
         self.assertEqual(result["country_code"], 55)
-        self.assertEqual(result["e164_format"], ESEMPIO_PHONE)
-        self.assertIn("Fortaleza", result["region"])
+        self.assertEqual(result["e164_format"], CASO_PHONE)
+        # geocoder puo' dare citta' o stato secondo versione dati
+        self.assertTrue(
+            "Fortaleza" in result["region"] or "Ceará" in result["region"],
+            result["region"],
+        )
 
     def test_numero_invalido_segnalato(self):
         result = analyze_phone("+5500000000000")

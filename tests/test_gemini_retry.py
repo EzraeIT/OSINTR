@@ -1,6 +1,6 @@
 """Retry e backoff dell'analisi Gemini (10 dicembre 2026).
 
-Nella scansione ESEMPIO del 10 dicembre 2026 l'analisi è fallita in 2
+Nella scansione QZX del 10 dicembre 2026 l'analisi è fallita in 2
 scansioni su 13, sempre con 503 su tutti i modelli e senza alcun retry.
 Questi test verificano la nuova politica: primo giro su tutti i modelli
 con breve attesa, secondo giro dopo attesa più lunga solo per i

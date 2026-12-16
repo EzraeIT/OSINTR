@@ -30,6 +30,7 @@ from ..ports.http import HttpClient
 from ._common import SourceResult, error_result, ok_result, skipped_result
 from .ai_common import (
     PROMPT,
+    bounded_prompt_data,
     _classify,
     _explain,
     compose_failure_hint,
@@ -92,7 +93,10 @@ class OpenAIChatSource:
                 return (f"{model}: risposta non valida ({exc})", "retryable", None)
             return (f"{model}: ok", "ok", text)
         if status:
-            return (f"{model}: status {status}", _classify(status), None)
+            from .provider_health import parse_retry_after
+
+            return (f"{model}: status {status}", _classify(status), None,
+                    parse_retry_after(getattr(response, "headers", None)))
         # Nessuno status: errore di rete, transitorio.
         return (
             f"{model}: {getattr(response, 'error', 'errore di rete')}",
@@ -105,9 +109,7 @@ class OpenAIChatSource:
     ) -> SourceResult[dict[str, Any]]:
         prompt = PROMPT.format(
             target=target,
-            data=json.dumps(data, indent=2, ensure_ascii=False, default=str)[
-                : self.max_chars
-            ],
+            data=bounded_prompt_data(data, self.max_chars),
         )
         return self.complete(prompt)
 
@@ -121,7 +123,12 @@ class OpenAIChatSource:
                 f"{self.key_env} non impostata (usa --setup o l'ambiente)",
             )
         api_key = "".join(self.api_key.split())
-        prompt = prompt[: self.max_chars + 4000]
+        if len(prompt) > self.max_chars + 4000:
+            return error_result(
+                source_id,
+                "Prompt AI oltre il budget: non troncato in silenzio, "
+                "riduci le evidenze o usa la spiegazione citata.",
+            )
         run = run_model_attempts(
             self.models,
             lambda model: self._try_model(

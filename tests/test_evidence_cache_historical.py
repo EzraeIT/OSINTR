@@ -62,7 +62,7 @@ class TestSecretRedaction(unittest.TestCase):
             self.assertIn("…", item["masked"])
 
     def test_publishable_not_exposed(self):
-        text = 'const pk="' + "pk_" + 'live_FIXTUREpublishable0123456789";'
+        text = 'const pk="pk_live_FIXTUREpublishable0123456789";'
         found = find_secrets(text, source_url="https://esempio.com/")
         self.assertEqual(len(found), 1)
         self.assertTrue(found[0]["publishable_by_design"])

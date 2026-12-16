@@ -1,6 +1,6 @@
 """Persistenza completa dei finding e rigenerazione offline (Parte B).
 
-Regressione del caso banca-esempio (ESEMPIO-CTA-001): i finding visti solo dal vivo
+Regressione del caso qzxbank (CASO-CTA-001): i finding visti solo dal vivo
 (cookie Wix, analisi JS/economica, header) andavano persi perche' il JSON
 del target non li conteneva:
 - ``http_fingerprint`` salvava un solo ``set-cookie`` in ``all_headers``
@@ -8,11 +8,11 @@ del target non li conteneva:
   200 caratteri dell'``<head>``;
 - i finding del caso forense live vivevano solo in memoria.
 
-Verifica, con dati sintetici che replicano la forma dei report ESEMPIO:
+Verifica, con dati sintetici che replicano la forma dei report QZX:
 - il fingerprint persiste tutti i cookie e il testo visibile;
 - la ricostruzione offline deriva WEB_COOKIES dai cookie persistiti (e non
   lo inventa quando l'unico cookie persistito e' sicuro, come nel JSON
-  legacy di banca-esempio);
+  legacy di qzxbank);
 - i finding live persistiti in ``site_findings`` sopravvivono a
   salvataggio su disco -> ricarica -> rigenerazione (PDF incluso);
 - le porte Shodan sono usate in fallback quando manca ``exposed_ports``.
@@ -51,7 +51,7 @@ SECURED_COOKIE = ["__cf_bm=xyz; HttpOnly; SameSite=None; Partitioned; Secure"]
 
 
 def _domain_report(*, cookies=None, visible_text=None, site_findings=None):
-    """Dominio sintetico con la forma dei dati di banca-esempio.com.br."""
+    """Dominio sintetico con la forma dei dati di qzxbank.com.br."""
     http_fp = {
         "status_code": 200,
         "all_headers": {
@@ -61,7 +61,7 @@ def _domain_report(*, cookies=None, visible_text=None, site_findings=None):
             "set-cookie": "; ".join(cookies or SECURED_COOKIE),
         },
         "_html_sample": "<!DOCTYPE html>\n<html lang=\"pt\">\n<head>\n  <meta charset='utf-8'>\n",
-        "emails_found": ["cliente@banca-esempio.org"],
+        "emails_found": ["cliente@qzxbank.example"],
         "phones_found": [],
         "crypto_addresses_found": {},
         "company_ids_found": {"cnpj": ["55.666.777/0001-81"]},
@@ -71,14 +71,14 @@ def _domain_report(*, cookies=None, visible_text=None, site_findings=None):
     if visible_text is not None:
         http_fp["_visible_text"] = visible_text
     report = {
-        "target": "banca-esempio.com.br",
+        "target": "qzxbank.com.br",
         "type": "domain",
-        "target_raw": "banca-esempio.com.br",
-        "target_normalized": "banca-esempio.com.br",
+        "target_raw": "qzxbank.com.br",
+        "target_normalized": "qzxbank.com.br",
         "scanned_at": "2026-12-10T15:16:00+00:00",
         "whois": {
             "raw": (
-                "domain: banca-esempio.com.br\nowner: TITOLARE ESEMPIO\n"
+                "domain: qzxbank.com.br\nowner: MARCO SINTETICO\n"
                 "nserver: ns51.domaincontrol.com\nnserver: ns52.domaincontrol.com\n"
                 "created: 20240908 #28432449\nexpires: 20340908"
             )
@@ -88,12 +88,12 @@ def _domain_report(*, cookies=None, visible_text=None, site_findings=None):
             "cnpj": {
                 "55.666.777/0001-81": {
                     "registry": {
-                        "razao_social": "ESEMPIO INTERMEDIACAO FINANCEIRA LTDA",
+                        "razao_social": "QZX INTERMEDIACAO FINANCEIRA LTDA",
                         "situacao_cadastral": "ATIVA",
                         "data_inicio_atividade": "2024-10-04",
                         "socios": [
                             {
-                                "nome": "ANA ESEMPIO LIMA",
+                                "nome": "ANA SYNTHETICA LIMA SILVA",
                                 "qualificacao": "Sócio-Administrador",
                             },
                         ],
@@ -102,15 +102,15 @@ def _domain_report(*, cookies=None, visible_text=None, site_findings=None):
             }
         },
         "ip_info": {
-            "resolved_ip": "93.184.216.34",
+            "resolved_ip": "203.0.113.10",
             "city": "Ashburn",
             "country": "United States",
             "isp": "wix com inc",
         },
-        "subdomains": {"count": 5, "subdomains": ["app.banca-esempio.com.br"]},
+        "subdomains": {"count": 5, "subdomains": ["app.qzxbank.com.br"]},
         "similar_domains": {
             "registered_found": [
-                {"domain": "banca-esempio.com-app.com", "resolved_ip": "93.184.215.14"},
+                {"domain": "qzxbank.com-app.com", "resolved_ip": "203.0.113.11"},
             ],
             "permutations_checked": 25,
         },
@@ -176,7 +176,7 @@ class TestOfflineCookieReconstruction(unittest.TestCase):
         self.assertIn("WEB_HEADERS_MISSING", codes)
 
     def test_no_cookie_finding_when_only_secured_cookie_persisted(self):
-        # Caso legacy banca-esempio: nel JSON sopravvive solo __cf_bm (sicuro).
+        # Caso legacy qzxbank: nel JSON sopravvive solo __cf_bm (sicuro).
         # Il finding dei cookie Wix NON va inventato.
         findings = offline_site_findings(_domain_report(cookies=SECURED_COOKIE))
         self.assertNotIn("WEB_COOKIES", [f.code for f in findings])
@@ -191,7 +191,7 @@ class TestOfflineCookieReconstruction(unittest.TestCase):
 class TestVisibleTextReconstruction(unittest.TestCase):
     def test_visible_text_with_company_mention_suppresses_ent_no_entity(self):
         report = _domain_report(
-            visible_text="Banco ESEMPIO S.A. - CNPJ 55.666.777/0001-81"
+            visible_text="Banco QZX S.A. - CNPJ 55.666.777/0001-81"
         )
         findings = offline_site_findings(report)
         self.assertNotIn("ENT_NO_ENTITY", [f.code for f in findings])
@@ -223,7 +223,7 @@ class TestSiteFindingsRoundTrip(unittest.TestCase):
         ]
         report = _domain_report(site_findings=live)
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "banca-esempio.com.br_20261210_151600.json")
+            path = os.path.join(tmp, "qzxbank.com.br_20261210_151600.json")
             write_json_atomic(path, report)
             reloaded = read_result(path)
             self.assertEqual(
@@ -251,14 +251,14 @@ class TestSiteFindingsRoundTrip(unittest.TestCase):
             self.assertEqual(
                 [f["code"] for f in after["site_findings"]], ["WEB_COOKIES"]
             )
-            self.assertEqual(after["target"], "banca-esempio.com.br")
+            self.assertEqual(after["target"], "qzxbank.com.br")
             self.assertEqual(json.dumps(read_result(other), sort_keys=True), before)
 
     def test_persist_site_findings_recomputes_verdict(self):
-        # Regressione ESEMPIO: il verdetto salvato durante la scansione
+        # Regressione QZX: il verdetto salvato durante la scansione
         # precede i finding di sito; persist_site_findings deve
         # ricalcolarlo, altrimenti il JSON resta fermo al punteggio
-        # senza di loro (banca-esempio: DA VERIFICARE score 0 invece di 28).
+        # senza di loro (qzxbank: DA VERIFICARE score 0 invece di 28).
         report = _domain_report()
         report["verdict"] = {
             "verdict": "DA VERIFICARE",
@@ -299,7 +299,7 @@ class TestSiteFindingsRoundTrip(unittest.TestCase):
             self.assertIn("ENT_NO_ENTITY", txt)
 
     def test_legacy_json_without_site_findings_stays_honest(self):
-        # JSON ESEMPIO legacy: niente site_findings, solo __cf_bm sicuro.
+        # JSON QZX legacy: niente site_findings, solo __cf_bm sicuro.
         case = case_from_scan_offline(_domain_report(), lang="it")
         codes = [f["code"] for f in case["findings"]]
         self.assertNotIn("WEB_COOKIES", codes)
@@ -313,28 +313,28 @@ class TestPersistedFindingsInNetworkPdf(unittest.TestCase):
 
         live = [_live_finding("WEB_COOKIES")]
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "banca-esempio.com.br_20261210_151600.json")
+            path = os.path.join(tmp, "qzxbank.com.br_20261210_151600.json")
             write_json_atomic(path, _domain_report(site_findings=live))
             reloaded = read_result(path)
             case = case_from_scan_offline(reloaded, lang="it")
             entries = [
                 NetworkEntry(
-                    "banca-esempio.com.br",
+                    "qzxbank.com.br",
                     "domain",
                     reloaded,
                     case,
-                    "./report_esempio/banca-esempio.com.br_20261210_151600.json",
+                    "./report_caso/qzxbank.com.br_20261210_151600.json",
                 ),
                 NetworkEntry(
                     "ce.qzx",
                     "domain",
                     {"target": "ce.qzx", "type": "domain", "source_status": {}},
                     None,
-                    "./report_esempio/ce.qzx_20261210_151743.json",
+                    "./report_caso/ce.qzx_20261210_151743.json",
                 ),
             ]
             net_case = build_network_case(
-                entries, [], analyst="Analista", case_ref="ESEMPIO-CTA-001", lang="it"
+                entries, [], analyst="Analista", case_ref="CASO-CTA-001", lang="it"
             )
             pdf_path = os.path.join(tmp, "rete.pdf")
             render_network_report(net_case, pdf_path, lang="it")
@@ -345,7 +345,7 @@ class TestPersistedFindingsInNetworkPdf(unittest.TestCase):
         self.assertIn("ssr-caching", text)
         self.assertIn("Mappa della rete", text)
         self.assertIn("Indice", text)
-        self.assertIn("ESEMPIO-CTA-001", text)
+        self.assertIn("CASO-CTA-001", text)
         self.assertIn("Pratica", text)
         self.assertIn("Nessun soggetto giuridico dichiarato", text)
 

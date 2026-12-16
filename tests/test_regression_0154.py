@@ -39,8 +39,8 @@ class TestRegression0154(unittest.TestCase):
                 "company_registry": {
                     "found": True,
                     "socios": [
-                        {"nome": "Ana Esempio Lima", "qualificacao": "Administrador"},
-                        {"nome": "Gianni Esempio", "qualificacao": "Socio"},
+                        {"nome": "Ana Synthetica Lima Silva", "qualificacao": "Administrador"},
+                        {"nome": "Mario Sintetico", "qualificacao": "Socio"},
                     ],
                 },
             },
@@ -49,25 +49,25 @@ class TestRegression0154(unittest.TestCase):
                 "company_registry": {
                     "found": True,
                     "socios": [
-                        {"nome": "ANA ESEMPIO LIMA", "qualificacao": "Administrador"},
-                        {"nome": "GIANNI ESEMPIO", "qualificacao": "Socio"},
+                        {"nome": "ANA SYNTHETICA LIMA SILVA", "qualificacao": "Administrador"},
+                        {"nome": "MARIO SINTETICO", "qualificacao": "Socio"},
                     ],
                 },
                 "raw_sources": {
                     "brasilapi_cnpj": {
-                        "socios": [{"nome_socio": "Gianni Esempio", "qualificacao_socio": "Socio"}]
+                        "socios": [{"nome_socio": "Mario Sintetico", "qualificacao_socio": "Socio"}]
                     }
                 },
             },
         }
         correlations = find_correlations(reports)
-        people = [c for c in correlations if c["value"] in {"ANA ESEMPIO LIMA", "GIANNI ESEMPIO"}]
+        people = [c for c in correlations if c["value"] in {"ANA SYNTHETICA LIMA SILVA", "MARIO SINTETICO"}]
         self.assertEqual(len(people), 2)
         by_value = {c["value"]: c for c in people}
-        self.assertEqual(by_value["ANA ESEMPIO LIMA"]["type"], "Amministratore societario")
-        self.assertEqual(by_value["GIANNI ESEMPIO"]["type"], "Socio societario")
+        self.assertEqual(by_value["ANA SYNTHETICA LIMA SILVA"]["type"], "Amministratore societario")
+        self.assertEqual(by_value["MARIO SINTETICO"]["type"], "Socio societario")
         self.assertNotIn("Nome persona", {c["type"] for c in people})
-        self.assertIn("registro societario (dati grezzi)", by_value["GIANNI ESEMPIO"]["sources"])
+        self.assertIn("registro societario (dati grezzi)", by_value["MARIO SINTETICO"]["sources"])
         self.assertTrue(all(c["provenance"] for c in people))
 
     def test_docs_version(self):

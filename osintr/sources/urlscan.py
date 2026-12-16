@@ -260,7 +260,10 @@ def _contacted_domains(payload: Mapping[str, Any]) -> tuple[list[str], list[str]
                 request = entry.get("request", {})
                 url = request.get("url") if isinstance(request, Mapping) else None
                 if isinstance(url, str) and url:
-                    host = urllib.parse.urlsplit(url).hostname
+                    try:
+                        host = urllib.parse.urlsplit(url).hostname
+                    except ValueError:
+                        host = None
                     if host:
                         domains.add(host.lower())
     return sorted(domains), sorted(ips), len(requests)

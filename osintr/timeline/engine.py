@@ -12,7 +12,7 @@ import html
 import io
 import json
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
@@ -62,6 +62,8 @@ def normalize_timestamp(value: Any, tz: str = "UTC") -> datetime:
     if isinstance(value, datetime):
         dt = value
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("epoch non finito")
         if value < 0 or value > 4102444800:  # oltre il 2100: probabile errore di unita'
             raise ValueError(f"epoch non plausibile: {value!r}")
         dt = datetime.fromtimestamp(value, tz=timezone.utc)
@@ -78,9 +80,9 @@ def normalize_timestamp(value: Any, tz: str = "UTC") -> datetime:
                 except ValueError:
                     continue
         if dt is None:
-            raise ValueError(f"timestamp non interpretabile: {value!r}")
+            raise ValueError(f"timestamp non interpretabile: {value[:80]!r}")
     else:
-        raise ValueError(f"timestamp non valido: {value!r}")
+        raise ValueError(f"timestamp non valido: {type(value).__name__}")
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=zone)
     return dt.astimezone(timezone.utc)

@@ -1,10 +1,10 @@
-"""Regressioni v0.16.0: fonti lente/bloccate, calibrazione banda ESEMPIO,
+"""Regressioni v0.16.0: fonti lente/bloccate, calibrazione banda QZX,
 install theHarvester. Solo HTTP fittizio, nessuna rete, nessuna chiave
 reale (solo "TEST-KEY-NON-REALE").
 
 Banda reale di riferimento (Archivia-6b01fca7.zip, 13/12/2026):
-cripto-esempio 66 -> 56 SOSPETTO, lotteria-esempio 49 -> 44 SOSPETTO,
-banca-esempio 32 SOSPETTO. Qui gli stessi segnali sono ricostruiti in
+alfacripto 66 -> 56 SOSPETTO, qzxlotteria 49 -> 44 SOSPETTO,
+qzxbank 32 SOSPETTO. Qui gli stessi segnali sono ricostruiti in
 report sintetici equivalenti (i JSON reali non stanno nel repo).
 """
 
@@ -299,9 +299,9 @@ class TestCalibrazioneBandaSintetica(unittest.TestCase):
                 self.assertTrue(row["duplicate_or_cap_reason"], row)
         return {c["code"]: c for c in contributions}
 
-    def test_cripto_esempio_sospetto_forte_non_alto(self):
+    def test_alfacripto_sospetto_forte_non_alto(self):
         report = _base_report(
-            "cripto-esempio.com",
+            "alfacripto.com",
             [
                 _finding("WEB_ADMIN_PANEL", "low"),
                 _finding("WEB_HEADERS_MISSING", "low"),
@@ -325,8 +325,8 @@ class TestCalibrazioneBandaSintetica(unittest.TestCase):
             darkweb={"count": 1, "results": [{"bucket": "whois"}]},
             similar_domains={
                 "registered_found": [
-                    {"domain": "cripto-esempio.net", "resolved_ip": "93.184.215.14"},
-                    {"domain": "cripto-esempio.org", "resolved_ip": "93.184.215.15"},
+                    {"domain": "alfacripto.net", "resolved_ip": "93.184.215.14"},
+                    {"domain": "alfacripto.org", "resolved_ip": "93.184.215.15"},
                 ]
             },
             abuseipdb={"abuse_confidence_score": 0, "isp": "Cloudflare, Inc."},
@@ -342,9 +342,9 @@ class TestCalibrazioneBandaSintetica(unittest.TestCase):
         self.assertEqual(rows["INF_TYPO_REGISTERED"]["counted_points"], 0)
         self.assertEqual(rows["INF_DARKWEB_HITS"]["counted_points"], 0)
 
-    def test_lotteria_esempio_44(self):
+    def test_qzxlotteria_44(self):
         report = _base_report(
-            "lotteria-esempio.com",
+            "qzxlotteria.com",
             [
                 _finding("WEB_ADMIN_PANEL", "low"),
                 _finding("ENT_NO_ENTITY", "high", "medium-high"),
@@ -367,7 +367,7 @@ class TestCalibrazioneBandaSintetica(unittest.TestCase):
             },
             similar_domains={
                 "registered_found": [
-                    {"domain": "lotteria-esempio.net", "resolved_ip": "93.184.215.14"}
+                    {"domain": "qzxlotteria.net", "resolved_ip": "93.184.215.14"}
                 ]
             },
         )
@@ -381,9 +381,9 @@ class TestCalibrazioneBandaSintetica(unittest.TestCase):
         self.assertEqual(rows["abuseipdb"]["counted_points"], 5)
         self.assertEqual(rows["typosquat"]["counted_points"], 2)  # 1 variante
 
-    def test_banca_esempio_32(self):
+    def test_qzxbank_32(self):
         report = _base_report(
-            "banca-esempio.com.br",
+            "qzxbank.com.br",
             [
                 _finding("ENT_NO_ENTITY", "high", "medium-high"),
                 _finding("WEB_HEADERS_MISSING", "low"),
@@ -395,7 +395,7 @@ class TestCalibrazioneBandaSintetica(unittest.TestCase):
             abuseipdb={"abuse_confidence_score": 21, "isp": "Wix.com Ltd."},
             similar_domains={
                 "registered_found": [
-                    {"domain": f"banca-esempio-{i}.com", "resolved_ip": "93.184.215.14"}
+                    {"domain": f"qzxbank-{i}.com", "resolved_ip": "93.184.215.14"}
                     for i in range(5)
                 ]
             },

@@ -1,6 +1,6 @@
 """Regressione v0.17.1: doctor-live falso blocked su HTTP 200 JSON.
 
-Prova dispositivo Analista: crt.sh e VirusTotal HTTP 200 classificati
+Prova dispositivo Giorgio: crt.sh e VirusTotal HTTP 200 classificati
 bloccata anti-bot. JSON valido con parole cloudflare/captcha nei dati
 deve essere ok; challenge solo marker HTML reali.
 """

@@ -69,6 +69,7 @@ class FakeProvider:
 def advanced_payload():
     return json.dumps({
         "sintesi_caso": "Caso da verificare con fonti citate.",
+        "sintesi_citazioni": ["verdict:esempio.com"],
         "score": 99,
         "verdetto": "ALTO RISCHIO",
         "confronto_fonti": [{
@@ -107,7 +108,7 @@ def advanced_payload():
             "azione": "Ripetere full prima del giudizio completo.",
             "citazioni": ["source:esempio.com:exposures"],
         }],
-        "limiti": ["Analisi consultiva."],
+        "limiti": [{"testo": "Copertura fast parziale.", "citazioni": ["source:esempio.com:exposures"]}],
     })
 
 

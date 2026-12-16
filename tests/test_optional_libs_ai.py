@@ -58,13 +58,13 @@ class TestOptionalLibs(unittest.TestCase):
 
     def test_name_similarity_subset_and_generic(self):
         score = name_similarity(
-            "ANTONIO ESEMPIO", "Antonio Esempio da Silva"
+            "ANTONIO EXEMPLO SINTETICO", "Antonio Exemplo Sintetico Oliveira"
         )
         self.assertGreaterEqual(score, 90)
         self.assertEqual(name_similarity("Mario", "Mario Rossi"), 0.0)
         self.assertLess(name_similarity("Mario Rossi", "Luigi Verdi"), 90)
         pairs = similar_name_pairs(
-            ["ANTONIO ESEMPIO", "ANTONIO ESEMPIO DA SILVA", "MARIO ROSSI"]
+            ["ANTONIO EXEMPLO SINTETICO", "ANTONIO EXEMPLO SINTETICO OLIVEIRA", "MARIO ROSSI"]
         )
         self.assertEqual(len(pairs), 1)
 
@@ -109,7 +109,7 @@ class TestOptionalLibs(unittest.TestCase):
                 "company_registry": {
                     "found": True,
                     "socios": [
-                        {"nome": "ANTONIO ESEMPIO", "qualificacao": "Administrador"}
+                        {"nome": "ANTONIO EXEMPLO SINTETICO", "qualificacao": "Administrador"}
                     ],
                 },
             },
@@ -119,7 +119,7 @@ class TestOptionalLibs(unittest.TestCase):
                     "found": True,
                     "socios": [
                         {
-                            "nome": "ANTONIO ESEMPIO DA SILVA",
+                            "nome": "ANTONIO EXEMPLO SINTETICO OLIVEIRA",
                             "qualificacao": "Administrador",
                         }
                     ],
@@ -145,7 +145,10 @@ class TestAIInsights(unittest.TestCase):
             "verdict": {"verdict": "SOSPETTO", "score": 33, "reasons": ["noindex"]},
             "findings": [{"code": "WEB_NOINDEX", "evidence": "meta robots"}],
         }
-        ok = explain_verdict(FakeChain("Riassunto investigativo."), data)
+        ok = explain_verdict(FakeChain(
+            '{"affermazioni": [{"testo": "Verdetto SOSPETTO con punteggio 33.",'
+            ' "citazioni": ["verdict:esempio.com"]}]}'
+        ), data)
         self.assertEqual(ok["status"], "ok")
         self.assertIn("regole", ok["note"])
         skipped = explain_verdict(FakeChain(status="skipped"), data)
@@ -158,7 +161,7 @@ class TestAIInsights(unittest.TestCase):
         chain = FakeChain(
             '{"valutazioni": [{"candidato": "A ~ B", "esito": "possibile",'
             ' "confidenza": 0.6, "motivazione": "nome simile, ruolo uguale",'
-            ' "evidenze_citate": ["socio in entrambe"],'
+            ' "evidenze_citate": ["candidate:C1"],'
             ' "cosa_manca_per_confermare": "documento o data di nascita"}]}'
         )
         result = resolve_entities(chain, [{"kind": "nome_simile", "value": "A ~ B"}])
@@ -183,13 +186,13 @@ class TestAIInsights(unittest.TestCase):
 
     def test_suggest_pivots_valid_and_malformed(self):
         chain = FakeChain(
-            '{"ranking": [{"entita": "500000000", "motivo": "NIF dichiarato"}],'
+            '{"ranking": [{"entita": "512345678", "motivo": "NIF dichiarato"}],'
             ' "falsi_positivi_probabili": [{"entita": "cdn.cloudflare.com",'
             ' "motivo": "infrastruttura condivisa"}]}'
         )
-        result = suggest_pivots(chain, [{"value": "500000000", "type": "nif_pt"}])
+        result = suggest_pivots(chain, [{"value": "512345678", "type": "nif_pt"}])
         self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["ranking"][0]["entita"], "500000000")
+        self.assertEqual(result["ranking"][0]["entita"], "512345678")
         bad = suggest_pivots(FakeChain("boh"), [{"value": "x"}])
         self.assertEqual(bad["status"], "error")
         self.assertEqual(bad["ranking"], [])

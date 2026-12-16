@@ -91,7 +91,7 @@ def _pivot():
                 "verdict": {"verdict": "SOSPETTO", "score": 33, "reasons": ["x"]},
             },
             {
-                "target": "500000000",
+                "target": "512345678",
                 "type": "nif_pt",
                 "status": "ok",
                 "depth": 1,
@@ -105,7 +105,7 @@ def _pivot():
                 "type": "person",
                 "status": "ok",
                 "depth": 2,
-                "from_target": "500000000",
+                "from_target": "512345678",
                 "source": "registro",
                 "confidence": "media",
                 "verdict": {"verdict": "DA VERIFICARE", "score": 0, "reasons": []},
@@ -114,7 +114,7 @@ def _pivot():
         "edges": [
             {
                 "from": "esempio.com",
-                "to": "500000000",
+                "to": "512345678",
                 "to_type": "nif_pt",
                 "confidence": "alta",
                 "strength": "forte",
@@ -122,7 +122,7 @@ def _pivot():
                 "reason": "NIF dichiarato sul sito",
             },
             {
-                "from": "500000000",
+                "from": "512345678",
                 "to": "Nome Cognome",
                 "to_type": "person",
                 "confidence": "media",
@@ -145,7 +145,7 @@ def _pivot():
                 "type": "Telefono",
                 "value": "+390000000000",
                 "strength": "strong",
-                "targets": ["esempio.com", "500000000"],
+                "targets": ["esempio.com", "512345678"],
             }
         ],
         "network_verdict": {
@@ -161,8 +161,8 @@ class TestGraphModel(unittest.TestCase):
         self.assertNotIn(SECRET, redact_text(f"api_key={SECRET}"))
         self.assertNotIn(SECRET, redact_text(f"Bearer {SECRET}abcdef"))
         self.assertNotIn(
-            "ghp_" + "1234567890abcdefghij",
-            redact_text("token ghp_" + "1234567890abcdefghij"),
+            "ghp_1234567890abcdefghij",
+            redact_text("token ghp_1234567890abcdefghij"),
         )
 
     def test_model_from_report(self):

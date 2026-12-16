@@ -12,7 +12,7 @@ import tempfile, os
 
 class R0150(unittest.TestCase):
     def test_typosquat_non_azzerato_da_fiducia(self):
-        report={"target":"cripto-esempio.com","type":"domain","similar_domains":{"registered_found":[{"domain":"cripto-esempio.net","resolved_ip":"93.184.216.34"}]},"virustotal":{"verdetto":"pulito","motori_malevoli":0,"motori_sospetti":0,"totale_motori":92},"otx":{"in_pulse":False,"numero_pulse":0},"abusech":{"malicious":False},"whois":{"raw":"Domain Name: X"},"archived_homepage":{"available":True,"source_label":"Wayback","snapshot_date":"2026-08-28","age_label":"107 giorni fa","content_red_flags":{}},"source_status":{"http_fingerprint":{"status":"error"}},"errors":[]}
+        report={"target":"alfacripto.com","type":"domain","similar_domains":{"registered_found":[{"domain":"alfacripto.net","resolved_ip":"93.184.216.34"}]},"virustotal":{"verdetto":"pulito","motori_malevoli":0,"motori_sospetti":0,"totale_motori":92},"otx":{"in_pulse":False,"numero_pulse":0},"abusech":{"malicious":False},"whois":{"raw":"Domain Name: X"},"archived_homepage":{"available":True,"source_label":"Wayback","snapshot_date":"2026-08-28","age_label":"107 giorni fa","content_red_flags":{}},"source_status":{"http_fingerprint":{"status":"error"}},"errors":[]}
         v=compute_verdict(report); self.assertGreaterEqual(v["score"],1); self.assertNotEqual(v["verdict"],"PULITO")
     def test_fast_salta_solo_arricchimento_e_profilo(self):
         http=Http(); services=ScannerServices(infrastructure=InfrastructureSources(http=http,config=InfrastructureConfig(),**hermetic_infrastructure_kwargs()),http=http)

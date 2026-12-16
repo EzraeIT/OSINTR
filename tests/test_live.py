@@ -4,12 +4,11 @@ Si eseguono SOLO con ``OSINTR_LIVE_TESTS=1`` e con rete disponibile: ogni
 test viene saltato altrimenti, cosi' la suite normale non si rompe mai.
 
 Servizi coperti (nessuna chiave, nessun account):
-- BrasilAPI CNPJ: i 3 CNPJ ESEMPIO devono risultare ATIVA con i nomi attesi
-  (dati verificati nella scansione ESEMPIO del 10 dicembre 2026).
-- RDAP (registro.br) su banca-esempio.com.br.
-- crt.sh (Certificate Transparency) su banca-esempio.com.br.
+- BrasilAPI CNPJ: CNPJ pubblici di grandi societa' quotate devono risultare ATIVA.
+- RDAP (registro.br) su google.com.br.
+- crt.sh (Certificate Transparency) su google.com.br.
 - Nominatim (OpenStreetMap): geocoding di Roma, Italia.
-- OFAC SDN: la lista scaricabile non deve contenere un wallet noto ESEMPIO.
+- OFAC SDN: la lista scaricabile non deve contenere un wallet sintetico.
 
 Esecuzione: ``OSINTR_LIVE_TESTS=1 python3 -m unittest tests.test_live -v``
 """
@@ -27,14 +26,13 @@ LIVE = os.environ.get("OSINTR_LIVE_TESTS") == "1"
 USER_AGENT = {"User-Agent": "osintr-live-test/1.0 (contatto: test locale)"}
 TIMEOUT = 20
 
-# CNPJ ESEMPIO (scansione del 10 dicembre 2026): cifre + ragione sociale attesa.
-ESEMPIO_CNPJS = (
-    ("22333444000181", "LOTTERIA ESEMPIO SPE LTDA"),
-    ("33444555000181", "LOTTERIA ESEMPIO EXEMPLO SPE LTDA"),
-    ("44555666000181", "123 EXEMPLO PARTICIPACOES LTDA"),
+# CNPJ pubblici di societa' quotate: cifre + ragione sociale attesa.
+PUBLIC_CNPJS = (
+    ("00000000000191", "BANCO DO BRASIL SA"),
+    ("33000167000101", "PETROLEO BRASILEIRO S A PETROBRAS"),
 )
 
-# Wallet ESEMPIO noto: non deve comparire nella lista OFAC SDN.
+# Wallet sintetico: non deve comparire nella lista OFAC SDN.
 KNOWN_WALLET = "0x1111111111111111111111111111111111111111"
 
 
@@ -72,7 +70,7 @@ def _skip_if_offline(test: unittest.TestCase) -> None:
 class TestLiveBrasilApiCnpj(unittest.TestCase):
     def test_cnpj_pubblici_attivi_con_nomi_attesi(self):
         _skip_if_offline(self)
-        for digits, expected_name in ESEMPIO_CNPJS:
+        for digits, expected_name in PUBLIC_CNPJS:
             with self.subTest(cnpj=digits):
                 try:
                     data = _get_json(
@@ -89,24 +87,24 @@ class TestLiveBrasilApiCnpj(unittest.TestCase):
 
 @unittest.skipUnless(LIVE, "test live: serve OSINTR_LIVE_TESTS=1")
 class TestLiveWhoisRdap(unittest.TestCase):
-    def test_rdap_banca_esempio(self):
+    def test_rdap_dominio_pubblico(self):
         _skip_if_offline(self)
         try:
-            data = _get_json("https://rdap.registro.br/domain/banca-esempio.com.br")
+            data = _get_json("https://rdap.registro.br/domain/google.com.br")
         except urllib.error.HTTPError as exc:
             self.skipTest(f"RDAP registro.br risponde {exc.code}")
         except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
             self.skipTest(f"RDAP non raggiungibile: {exc}")
-        self.assertEqual(str(data.get("ldhName", "")).lower(), "banca-esempio.com.br")
+        self.assertEqual(str(data.get("ldhName", "")).lower(), "google.com.br")
         self.assertIn("events", data)
 
 
 @unittest.skipUnless(LIVE, "test live: serve OSINTR_LIVE_TESTS=1")
 class TestLiveCertificateTransparency(unittest.TestCase):
-    def test_crtsh_banca_esempio(self):
+    def test_crtsh_dominio_pubblico(self):
         _skip_if_offline(self)
         try:
-            data = _get_json("https://crt.sh/?q=%25.banca-esempio.com.br&output=json")
+            data = _get_json("https://crt.sh/?q=%25.google.com.br&output=json")
         except urllib.error.HTTPError as exc:
             # crt.sh risponde spesso 502/503 sotto carico: servizio giu',
             # non un fallimento del codice.
@@ -120,8 +118,8 @@ class TestLiveCertificateTransparency(unittest.TestCase):
             for name in str(entry.get("name_value", "")).splitlines()
         }
         self.assertTrue(
-            any("banca-esempio.com.br" in name for name in names),
-            f"nessun certificato per banca-esempio.com.br tra {len(names)} nomi",
+            any("google.com.br" in name for name in names),
+            f"nessun certificato per google.com.br tra {len(names)} nomi",
         )
 
 

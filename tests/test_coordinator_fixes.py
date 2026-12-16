@@ -27,7 +27,7 @@ class FakeResponse:
 
     def __init__(self, payload, status=200):
         self.status = status
-        self.url = "https://rdap.org/domain/banca-esempio.com.br"
+        self.url = "https://rdap.org/domain/qzxbank.com.br"
         self.headers = {}
         self.body = json.dumps(payload).encode()
         self.set_cookies = []
@@ -79,7 +79,7 @@ RDAP_PAYLOAD = {
         },
         {
             "roles": ["registrant"],
-            "vcardArray": [None, [["fn", {}, "text", "Mario Esempio"]]],
+            "vcardArray": [None, [["fn", {}, "text", "Marco Sintetico"]]],
         },
     ],
     "nameservers": [{"ldhName": "ns51.domaincontrol.com"}],
@@ -136,15 +136,15 @@ class PublicAnswersTests(unittest.TestCase):
 
     def test_cgnat_sostituito_con_doh(self):
         result = mock.Mock()
-        result.addresses = ["93.184.216.34"]
+        result.addresses = ["203.0.113.10"]
         with mock.patch(
             "osintr.sources.doh.resolve_doh", return_value=result
         ) as doh:
             out = infra._public_answers_or_doh(
-                "banca-esempio.com.br", "A", ("198.18.98.252",)
+                "qzxbank.com.br", "A", ("198.18.98.252",)
             )
         doh.assert_called_once()
-        self.assertEqual(out, ("93.184.216.34",))
+        self.assertEqual(out, ("203.0.113.10",))
 
     def test_doh_vuoto_tiene_le_risposte_originali(self):
         result = mock.Mock()
@@ -153,7 +153,7 @@ class PublicAnswersTests(unittest.TestCase):
             "osintr.sources.doh.resolve_doh", return_value=result
         ):
             out = infra._public_answers_or_doh(
-                "banca-esempio.com.br", "A", ("198.18.98.252",)
+                "qzxbank.com.br", "A", ("198.18.98.252",)
             )
         self.assertEqual(out, ("198.18.98.252",))
 
@@ -181,7 +181,7 @@ class HostResolverTests(unittest.TestCase):
 
     def test_cgnat_risolto_via_doh(self):
         result = mock.Mock()
-        result.addresses = ["93.184.216.34"]
+        result.addresses = ["203.0.113.10"]
         with (
             mock.patch(
                 "osintr.sources.infrastructure.socket.gethostbyname",
@@ -192,8 +192,8 @@ class HostResolverTests(unittest.TestCase):
             ),
         ):
             self.assertEqual(
-                infra._default_host_resolver("banca-esempio.com.br"),
-                "93.184.216.34",
+                infra._default_host_resolver("qzxbank.com.br"),
+                "203.0.113.10",
             )
 
     def test_cgnat_senza_doh_solglieva_errore_onesto(self):
@@ -209,7 +209,7 @@ class HostResolverTests(unittest.TestCase):
             ),
         ):
             with self.assertRaises(OSError) as ctx:
-                infra._default_host_resolver("banca-esempio.com.br")
+                infra._default_host_resolver("qzxbank.com.br")
         self.assertIn("non verificabile", str(ctx.exception))
 
 
@@ -231,10 +231,10 @@ class CircuitBreakerTests(unittest.TestCase):
             "osintr.sources.doh.resolve_doh", return_value=result
         ) as doh:
             out1 = infra._public_answers_or_doh(
-                "banca-esempio.com.br", "A", ("198.18.98.252",)
+                "qzxbank.com.br", "A", ("198.18.98.252",)
             )
             out2 = infra._public_answers_or_doh(
-                "banca-esempio.com.br", "A", ("198.18.98.252",)
+                "qzxbank.com.br", "A", ("198.18.98.252",)
             )
         self.assertEqual(doh.call_count, 1)
         self.assertEqual(out1, ("198.18.98.252",))
@@ -263,7 +263,7 @@ class WhoisRdapFallbackTests(unittest.TestCase):
     def _sources(self, http):
         runner = FakeRunner(
             ProcessResult(
-                ("whois", "banca-esempio.com.br"),
+                ("whois", "qzxbank.com.br"),
                 1,
                 "",
                 "fgets: Connection reset by peer",
@@ -273,18 +273,18 @@ class WhoisRdapFallbackTests(unittest.TestCase):
 
     def test_fallback_rdap_restituisce_proprietario_e_data(self):
         sources = self._sources(FakeHttp(RDAP_PAYLOAD))
-        result = sources.whois("banca-esempio.com.br")
+        result = sources.whois("qzxbank.com.br")
         self.assertEqual(result.status.status, "ok")
         self.assertEqual(result.data.get("fonte"), "rdap")
-        self.assertEqual(result.data.get("owner"), "Mario Esempio")
+        self.assertEqual(result.data.get("owner"), "Marco Sintetico")
         raw = str(result.data.get("raw") or "")
-        self.assertIn("owner: Mario Esempio", raw)
+        self.assertIn("owner: Marco Sintetico", raw)
         self.assertIn("created: 2024-09-08", raw)
         self.assertIn("registrar: GoDaddy", raw)
 
     def test_rdap_fallito_torna_errore_originale(self):
         sources = self._sources(FakeHttp({}, status=404))
-        result = sources.whois("banca-esempio.com.br")
+        result = sources.whois("qzxbank.com.br")
         self.assertNotEqual(result.status.status, "ok")
         self.assertIn("Connection reset", str(result.status.error or ""))
 
@@ -292,17 +292,17 @@ class WhoisRdapFallbackTests(unittest.TestCase):
         http = FakeHttp(RDAP_PAYLOAD)
         runner = FakeRunner(
             ProcessResult(
-                ("whois", "banca-esempio.com.br"),
+                ("whois", "qzxbank.com.br"),
                 0,
-                "domain: banca-esempio.com.br\nowner: Mario Esempio\n",
+                "domain: qzxbank.com.br\nowner: Marco Sintetico\n",
                 "",
             )
         )
         sources = InfrastructureSources(http=http, process_runner=runner)
-        result = sources.whois("banca-esempio.com.br")
+        result = sources.whois("qzxbank.com.br")
         self.assertEqual(result.status.status, "ok")
         self.assertEqual(http.calls, [])
-        self.assertIn("Mario Esempio", str(result.data.get("raw") or ""))
+        self.assertIn("Marco Sintetico", str(result.data.get("raw") or ""))
 
 
 class ProcessSourceEnvTests(unittest.TestCase):
@@ -365,27 +365,27 @@ class WhoisGarbageTests(unittest.TestCase):
 
     def _sources(self, http, stdout):
         runner = FakeRunner(
-            ProcessResult(("whois", "banca-esempio.com.br"), 0, stdout, "")
+            ProcessResult(("whois", "qzxbank.com.br"), 0, stdout, "")
         )
         return InfrastructureSources(http=http, process_runner=runner)
 
     def test_output_sandbox_non_e_record_rdap_ok(self):
         sources = self._sources(FakeHttp(RDAP_PAYLOAD), self.SANDBOX_MSG)
-        result = sources.whois("banca-esempio.com.br")
+        result = sources.whois("qzxbank.com.br")
         self.assertEqual(result.status.status, "ok")
         self.assertEqual(result.data.get("fonte"), "rdap")
-        self.assertEqual(result.data.get("owner"), "Mario Esempio")
+        self.assertEqual(result.data.get("owner"), "Marco Sintetico")
 
     def test_output_sandbox_e_rdap_fallito_errore_onesto(self):
         sources = self._sources(FakeHttp({}, status=404), self.SANDBOX_MSG)
-        result = sources.whois("banca-esempio.com.br")
+        result = sources.whois("qzxbank.com.br")
         self.assertNotEqual(result.status.status, "ok")
         self.assertIn("non riconoscibile", str(result.status.error or ""))
 
     def test_record_vero_non_toccato(self):
         self.assertTrue(
             infra._looks_like_whois_record(
-                "% Copyright NIC.br\n\ndomain: banca-esempio.com.br\nowner: Mario Esempio\n"
+                "% Copyright NIC.br\n\ndomain: qzxbank.com.br\nowner: Marco Sintetico\n"
             )
         )
         self.assertFalse(infra._looks_like_whois_record(self.SANDBOX_MSG))
@@ -399,14 +399,14 @@ class TlsProbeTests(unittest.TestCase):
             return_value="198.18.98.252",
         ):
             with self.assertRaises(OSError) as ctx:
-                infra._default_tls_probe("banca-esempio.com.br", 5.0)
+                infra._default_tls_probe("qzxbank.com.br", 5.0)
         self.assertIn("non consentita", str(ctx.exception))
 
     def test_ip_reale_procede_alla_connessione(self):
         with (
             mock.patch(
                 "osintr.sources.infrastructure._default_host_resolver",
-                return_value="93.184.216.34",
+                return_value="8.8.8.8",
             ),
             mock.patch(
                 "osintr.sources.infrastructure.socket.create_connection",
@@ -414,7 +414,7 @@ class TlsProbeTests(unittest.TestCase):
             ),
         ):
             with self.assertRaises(OSError) as ctx:
-                infra._default_tls_probe("banca-esempio.com.br", 5.0)
+                infra._default_tls_probe("qzxbank.com.br", 5.0)
         self.assertIn("connessione rifiutata", str(ctx.exception))
 
 

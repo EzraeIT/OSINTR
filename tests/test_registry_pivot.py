@@ -6,10 +6,10 @@ pubblico telefono -> CNPJ, email -> CNPJ o nome -> società, quindi lo
 scanner non interroga mai i registri e confronta il target con i report
 salvati nella stessa cartella di output.
 
-Dati ESEMPIO reali già noti e pubblici nell'indagine (usati come fixture, senza
-nuove scansioni di rete): il telefono +558530000001 è il numero registrato
-(``ddd_telefone_1`` = "8530000001") di 123 EXEMPLO PARTICIPACOES LTDA
-(CNPJ 44.555.666/0001-81) e di LOTTERIA ESEMPIO EXEMPLO SPE LTDA
+Dati QZX sintetici (usati come fixture, senza
+nuove scansioni di rete): il telefono +558540000001 è il numero registrato
+(``ddd_telefone_1`` = "8540000001") di 123 EXEMPLO PARTICIPACOES LTDA
+(CNPJ 44.555.666/0001-81) e di QZX LOTTERIA EXEMPLO SPE LTDA
 (CNPJ 33.444.555/0001-81). Il resto dei dati è sintetico.
 """
 
@@ -38,13 +38,13 @@ from osintr.validation.phone import (
     parse_phone_number,
 )
 
-PHONE = "+558530000001"
+PHONE = "+558540000001"
 CNPJ_369 = "44.555.666/0001-81"
 CNPJ_CEARA_SPE = "33.444.555/0001-81"
 CNPJ_SPE = "22.333.444/0001-81"
 EMAIL = "amministrazione@yahpo.com.br"
 DOMAIN = "yahpo.com.br"
-ADMIN = "ANA ESEMPIO LIMA"
+ADMIN = "ANA SYNTHETICA LIMA SILVA"
 
 
 def _cnpj_report(cnpj, company, phone=None, socios=()):
@@ -125,7 +125,7 @@ class _FixtureDir(unittest.TestCase):
             _cnpj_report(
                 CNPJ_369,
                 "123 EXEMPLO PARTICIPACOES LTDA",
-                "8530000001",
+                "8540000001",
                 [(ADMIN, "Sócio-Administrador")],
             ),
         )
@@ -133,15 +133,15 @@ class _FixtureDir(unittest.TestCase):
             "33444555000181_20261210_100100.json",
             _cnpj_report(
                 CNPJ_CEARA_SPE,
-                "LOTTERIA ESEMPIO EXEMPLO SPE LTDA",
-                "8530000001",
+                "QZX LOTTERIA EXEMPLO SPE LTDA",
+                "8540000001",
                 [(ADMIN, "Sócio-Administrador")],
             ),
         )
         self._write(
             "22333444000181_20261210_100200.json",
             _cnpj_report(
-                CNPJ_SPE, "LOTTERIA ESEMPIO SPE LTDA", "000000000000",
+                CNPJ_SPE, "QZX LOTTERIA SPE LTDA", "000000000000",
                 [(ADMIN, "Sócio-Administrador")],
             ),
         )
@@ -174,7 +174,7 @@ class TestRegistryLinksPhone(_FixtureDir):
         self.assertEqual(len(links), 1)
         link = links[0]
         self.assertEqual(link["type"], "Telefono")
-        self.assertEqual(link["value"], "558530000001")
+        self.assertEqual(link["value"], "558540000001")
         self.assertEqual(link["strength"], "strong")
         self.assertEqual(
             link["linked_targets"], sorted([CNPJ_369, CNPJ_CEARA_SPE])
@@ -184,7 +184,7 @@ class TestRegistryLinksPhone(_FixtureDir):
             companies,
             [
                 "123 EXEMPLO PARTICIPACOES LTDA",
-                "LOTTERIA ESEMPIO EXEMPLO SPE LTDA",
+                "QZX LOTTERIA EXEMPLO SPE LTDA",
             ],
         )
         # Ogni collegamento cita il file del report precedente.
@@ -202,7 +202,7 @@ class TestRegistryLinksPhone(_FixtureDir):
 
     def test_self_rescan_does_not_link_to_itself(self):
         self._write_caso_registry()
-        self._write("_558530000001_20261210_090000.json", _phone_report(PHONE))
+        self._write("_558540000001_20261210_090000.json", _phone_report(PHONE))
         prior = load_prior_reports(self.dir)
         links = registry_links_for_target(_target(PHONE), prior)
         self.assertEqual(len(links), 1)
@@ -217,7 +217,7 @@ class TestRegistryLinksPhone(_FixtureDir):
         self._write_caso_registry()
         prior = load_prior_reports(self.dir)
         self.assertEqual(
-            registry_links_for_target(_target("+5585990000002"), prior), []
+            registry_links_for_target(_target("+5585999990002"), prior), []
         )
 
 
@@ -242,7 +242,7 @@ class TestRegistryLinksEmailPerson(_FixtureDir):
     def test_person_name_matches_company_admin_weak(self):
         self._write_caso_registry()
         prior = load_prior_reports(self.dir)
-        links = registry_links_for_target(_target("Ana Esempio Lima"), prior)
+        links = registry_links_for_target(_target("Ana Synthetica Lima Silva"), prior)
         self.assertEqual(len(links), 1)
         link = links[0]
         self.assertEqual(link["type"], "Nome persona")
@@ -255,7 +255,7 @@ class TestRegistryLinksEmailPerson(_FixtureDir):
         self._write_caso_registry()
         prior = load_prior_reports(self.dir)
         self.assertEqual(
-            registry_links_for_target(_target("Mario Esempio"), prior), []
+            registry_links_for_target(_target("Marco Sintetico"), prior), []
         )
 
 
@@ -281,7 +281,7 @@ class TestWhoisOrganization(unittest.TestCase):
 class TestBrazilPhoneValidation(unittest.TestCase):
     def test_brazil_number_parses_e164(self):
         parsed = parse_phone_number(PHONE)
-        self.assertEqual(parsed.e164, "+558530000001")
+        self.assertEqual(parsed.e164, "+558540000001")
         self.assertEqual(parsed.country_code, "55")
         self.assertEqual(parsed.country, "Brasile")
 
@@ -338,7 +338,7 @@ class TestScannerIntegration(_FixtureDir):
             f for f in result["findings"] if f["code"] == "REGISTRY_PIVOT_LINK"
         )
         self.assertIn("123 EXEMPLO PARTICIPACOES LTDA", finding["detail"])
-        self.assertIn("LOTTERIA ESEMPIO EXEMPLO SPE LTDA", finding["detail"])
+        self.assertIn("QZX LOTTERIA EXEMPLO SPE LTDA", finding["detail"])
 
     def test_phone_scanner_without_prior_dir_skips_pivot_explicitly(self):
         result = PhoneScanner(ScannerServices()).scan(_target(PHONE))
@@ -367,7 +367,7 @@ class TestScannerIntegration(_FixtureDir):
                 result["source_status"]["phone_analysis"]["status"], "error"
             )
             validation = result["phone_validation"]
-            self.assertEqual(validation["e164"], "+558530000001")
+            self.assertEqual(validation["e164"], "+558540000001")
             self.assertEqual(validation["country"], "Brasile")
             self.assertEqual(
                 result["source_status"]["phone_validation"]["status"], "ok"
@@ -402,7 +402,7 @@ class TestScannerIntegration(_FixtureDir):
     def test_person_scanner_finds_weak_admin_link(self):
         self._write_caso_registry()
         services = ScannerServices(prior_reports_dir=self.dir)
-        result = PersonScanner(services).scan(_target("Ana Esempio Lima"))
+        result = PersonScanner(services).scan(_target("Ana Synthetica Lima Silva"))
         links = result["registry_pivot"]["links"]
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0]["strength"], "weak")

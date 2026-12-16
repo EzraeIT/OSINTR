@@ -111,10 +111,16 @@ class ReviewIdentityPivotsTests(unittest.TestCase):
         # Il seed stesso e' una conferma, non un pivot.
         self.assertNotIn(("username", "alice"), candidates)
         alice_dev = candidates[("username", "alice_dev")]
-        # Visto da sherlock (URL) e contact_discovery: fonti indipendenti.
-        self.assertEqual(alice_dev["independent_sources"], 2)
-        self.assertGreater(alice_dev["confidence"], 0.9)
-        self.assertEqual(alice_dev["confidence_label"], "alta")
+        # Visto da sherlock (URL) e contact_discovery, ma e' lo stesso
+        # profilo sulla stessa piattaforma: una sola catena di evidenza
+        # (v0.18.19), non due corroborazioni indipendenti.
+        self.assertEqual(alice_dev["independent_sources"], 1)
+        # v0.18.30: nome comune + token generico = tetto anti-omonimia,
+        # anche con contatto pubblico sullo stesso profilo.
+        self.assertGreater(alice_dev["confidence"], 0.65)
+        self.assertLessEqual(alice_dev["confidence"], 0.70)
+        self.assertEqual(alice_dev["confidence_label"], "media")
+        self.assertEqual(alice_dev["match_status"], "possibile_omonimia")
         sources = {p["source"] for p in alice_dev["provenance"]}
         self.assertEqual(sources, {"sherlock", "contact_discovery"})
         email = candidates[("email", "alice.work@gmail.com")]

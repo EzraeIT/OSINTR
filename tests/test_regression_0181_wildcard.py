@@ -18,7 +18,7 @@ class WildcardTimeoutTests(unittest.TestCase):
         started = time.monotonic()
         try:
             result = probe_dns_wildcard(
-                "cripto-esempio.com", blocked, timeout=0.2,
+                "alfacripto.com", blocked, timeout=0.2,
                 progress=messages.append,
             )
         finally:

@@ -109,18 +109,29 @@ def validate_email_format(email: str) -> str:
     if not isinstance(email, str):
         raise ValueError("email deve essere una stringa")
     value = email.strip().lower()
-    if not value or len(value) > 254:
-        raise ValueError("email vuota o troppo lunga")
-    if not EMAIL_RE.match(value):
-        raise ValueError(f"formato email non valido: {email!r}")
+    if not value or len(value) > 254 or value.count("@") != 1:
+        raise ValueError("email vuota, troppo lunga o con piu' di un @")
     local, domain = value.rsplit("@", 1)
-    if len(local) > 64:
-        raise ValueError("parte locale troppo lunga (max 64 caratteri)")
-    if domain.startswith("-") or domain.endswith("-") or ".." in domain:
+    if len(local) > 64 or not local:
+        raise ValueError("parte locale vuota o troppo lunga (max 64 caratteri)")
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        raise ValueError("parte locale con punti iniziali/finali/consecutivi non valida")
+    if not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+", local):
+        raise ValueError(f"formato email non valido: {email!r}")
+    # Dominio IDNA: un dominio unicode valido diventa punycode, mai rifiutato
+    # ne' lasciato ambiguo; label vuote o con trattino ai bordi sono invalide.
+    try:
+        domain = domain.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        raise ValueError("dominio non valido") from None
+    labels = domain.split(".")
+    if len(labels) < 2 or len(domain) > 253:
         raise ValueError("dominio non valido")
-    if len(domain) > 253:
-        raise ValueError("dominio troppo lungo")
-    return value
+    if any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels):
+        raise ValueError("dominio non valido")
+    if not re.fullmatch(r"(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})", labels[-1], re.I):
+        raise ValueError("TLD non valido")
+    return f"{local}@{domain}"
 
 
 def _normalize_domain(domain: str) -> str:

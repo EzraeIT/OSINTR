@@ -40,11 +40,11 @@ NCASP_CSV = (
 )
 
 EINFORMA_HTML = """
-<html><head><title>CRIPTO ESEMPIO, UNIPESSOAL, LDA</title></head><body>
-<p>CRIPTO ESEMPIO, UNIPESSOAL, LDA Esta empresa foi consultada 5 vezes
+<html><head><title>ALFA CRIPTO, UNIPESSOAL, LDA</title></head><body>
+<p>ALFA CRIPTO, UNIPESSOAL, LDA Esta empresa foi consultada 5 vezes
 nos últimos 12 meses, a última vez a 15 de julho de 2026 .
 NIF: 519... DUNS: 348...
-Denominação: CRIPTO ESEMPIO, UNIPESSOAL, LDA CRIPTO ESEMPIO, UNIPESSOAL, LDA
+Denominação: ALFA CRIPTO, UNIPESSOAL, LDA ALFA CRIPTO, UNIPESSOAL, LDA
 Morada: RUA EXEMPLO SINTETICA, 10
 Código Postal: 1000-001 LISBOA Portugal
 Atividade (CAE): 62100 - Atividades de programação informática
@@ -53,9 +53,9 @@ Antiguidade: 0 ano(s) Balanço disponível: NÃO
 Empresas próximas 0 Km | OUTRA, LDA</p></body></html>
 """
 
-CRIPTOESEMPIO_HTML = """
+ALFACRIPTO_HTML = """
 <html><head><meta name="robots" content="noindex, nofollow"></head>
-<body><h1>Cripto Esempio</h1>
+<body><h1>Alfa Cripto</h1>
 <p>Atua no mercado de arbitragem de criptomoedas.</p>
 <a href="/area-clientes">Área de clientes</a>
 <p>Aceda à sua conta através da plataforma.</p></body></html>
@@ -107,7 +107,7 @@ class RegulatorsTests(unittest.TestCase):
         self.assertEqual(len(result.data["consob_warnings"]), 1)
 
     def test_absent_everywhere(self) -> None:
-        result = self.source.search("cripto-esempio.com")
+        result = self.source.search("alfacripto.com")
         self.assertEqual(result.data["authorized_count"], 0)
         self.assertEqual(result.data["non_compliant_count"], 0)
         self.assertIn("non prova un illecito", result.data["_note"])
@@ -119,13 +119,13 @@ class RegulatorsTests(unittest.TestCase):
 
 class PortugalRegistryTests(unittest.TestCase):
     def test_nif_checksum(self) -> None:
-        self.assertTrue(valid_pt_nif("500000000"))
-        self.assertFalse(valid_pt_nif("500000001"))
+        self.assertTrue(valid_pt_nif("512345678"))
+        self.assertFalse(valid_pt_nif("519515472"))
 
     def test_parse_einforma(self) -> None:
-        parsed = parse_einforma_page(EINFORMA_HTML, "500000000")
+        parsed = parse_einforma_page(EINFORMA_HTML, "512345678")
         self.assertIsNotNone(parsed)
-        self.assertEqual(parsed["name"], "CRIPTO ESEMPIO, UNIPESSOAL, LDA")
+        self.assertEqual(parsed["name"], "ALFA CRIPTO, UNIPESSOAL, LDA")
         self.assertEqual(parsed["postal_code"], "1000-001")
         self.assertEqual(parsed["cae"], "62100")
         self.assertEqual(parsed["age_years"], 0)
@@ -145,20 +145,20 @@ class PortugalRegistryTests(unittest.TestCase):
 
 class TargetRecognitionTests(unittest.TestCase):
     def test_pt_nif_not_phone(self) -> None:
-        self.assertEqual(classify_target("500000000"), "nif_pt")
-        self.assertTrue(is_pt_nif_target("500000000"))
+        self.assertEqual(classify_target("512345678"), "nif_pt")
+        self.assertTrue(is_pt_nif_target("512345678"))
 
     def test_spanish_phone_stays_phone(self) -> None:
         self.assertEqual(classify_target("612345678"), "phone")
-        self.assertEqual(classify_target("+393330000000"), "phone")
+        self.assertEqual(classify_target("+393330000001"), "phone")
 
     def test_bad_checksum_not_nif(self) -> None:
-        self.assertFalse(is_pt_nif_target("500000001"))
+        self.assertFalse(is_pt_nif_target("519515472"))
 
 
 class RedFlagTests(unittest.TestCase):
-    def test_cripto_esempio_combination(self) -> None:
-        flags = analyze_content_red_flags(CRIPTOESEMPIO_HTML)
+    def test_alfacripto_combination(self) -> None:
+        flags = analyze_content_red_flags(ALFACRIPTO_HTML)
         self.assertTrue(flags["noindex"])
         self.assertTrue(flags["nofollow"])
         self.assertTrue(flags["client_area"])
@@ -191,7 +191,7 @@ class RedFlagTests(unittest.TestCase):
 
 def _domain_report(flags: dict, regulators: dict) -> dict:
     return {
-        "target": "cripto-esempio.com",
+        "target": "alfacripto.com",
         "type": "domain",
         "http_fingerprint": {"content_red_flags": flags},
         "regulators": regulators,
@@ -207,8 +207,8 @@ def _domain_report(flags: dict, regulators: dict) -> dict:
 
 
 class VerdictConcreteProofTests(unittest.TestCase):
-    def test_cripto_esempio_combination_scores(self) -> None:
-        flags = analyze_content_red_flags(CRIPTOESEMPIO_HTML)
+    def test_alfacripto_combination_scores(self) -> None:
+        flags = analyze_content_red_flags(ALFACRIPTO_HTML)
         report = _domain_report(
             flags,
             {"authorized_casp": [], "non_compliant": []},
@@ -247,7 +247,7 @@ class VerdictConcreteProofTests(unittest.TestCase):
         self.assertGreaterEqual(verdict["score"], 40)
 
     def test_casp_authorized_trust(self) -> None:
-        flags = analyze_content_red_flags(CRIPTOESEMPIO_HTML)
+        flags = analyze_content_red_flags(ALFACRIPTO_HTML)
         report = _domain_report(
             flags,
             {

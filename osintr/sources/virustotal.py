@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import math
 import re
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -196,16 +198,25 @@ class VirusTotalSource:
 
     def __post_init__(self) -> None:
         self._last_request: float = 0.0
+        self._throttle_lock = threading.Lock()
 
     # -- throttle (piano gratuito: 4 richieste/minuto) -------------------
     def _throttle(self) -> None:
-        interval = max(0.0, float(self.config.min_interval_seconds or 0.0))
-        if interval <= 0:
+        try:
+            interval = float(self.config.min_interval_seconds or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            interval = 0.0
+        if not math.isfinite(interval) or interval <= 0:
             return
-        wait = interval - (time.monotonic() - self._last_request)
+        # Prenotazione atomica dello slot: thread paralleli non
+        # partono insieme violando il limite 4/minuto.
+        with self._throttle_lock:
+            now = time.monotonic()
+            start = max(now, self._last_request + interval) if self._last_request else now
+            self._last_request = start
+            wait = start - now
         if wait > 0:
             time.sleep(wait)
-        self._last_request = time.monotonic()
 
     def lookup(
         self, target: str, api_key: str | None = None
