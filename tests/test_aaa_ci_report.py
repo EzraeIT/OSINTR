@@ -8,6 +8,7 @@ _orig_err = unittest.TextTestResult.addError
 
 
 def _report(kind, test, err):
+    print(f"::error::{kind} {test.id()} {err[1]}", flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         detail = "".join(traceback.format_exception(*err))[-3000:]
